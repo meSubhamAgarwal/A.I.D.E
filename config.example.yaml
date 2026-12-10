@@ -1,0 +1,18 @@
+# AIDE / ORA Path Configuration Example
+# Copy this file to config.yaml and set paths for your machine.
+
+paths:
+  project_root: "."
+  data_dir: "data"
+  models_dir: "models"
+  allowed_roots:
+    - "C:/Users/YOUR_USERNAME/Documents"
+    - "C:/Users/YOUR_USERNAME/Downloads"
+    - "C:/Users/YOUR_USERNAME/Desktop"
+  default_save_folder: "Desktop"
+  default_list_folder: "documents"
+  music_library_root: "C:/Users/YOUR_USERNAME/Music"
+  vosk_model_dir: "models/vosk-model-small-en-us-0.15"
+  whisper_cache_dir: "models/whisper"
+  kokoro_dir: "models/tts/kokoro"
+  piper_dir: "models/tts/piper"

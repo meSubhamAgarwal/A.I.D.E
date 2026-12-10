@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORA — Local Personal Assistant</title>
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Icon & Label Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <polygon points="12 2 20.66 7 20.66 17 12 22 3.34 17 3.34 7" />
+            <circle cx="12" cy="12" r="3.2" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">ORA</span>
+          <span class="brand-sub">LOCAL CORE</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Primary Navigation">
+        <button class="nav-item active" data-view="home" title="Home">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg>
+          <span>Home</span>
+        </button>
+        <button class="nav-item" data-view="tasks" title="Tasks & Apps">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Tasks</span>
+        </button>
+        <button class="nav-item" data-view="calendar" title="Calendar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>
+          <span>Calendar</span>
+        </button>
+        <button class="nav-item" data-view="alarms" title="Alarms & Timers">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M5 3 2 6M22 6l-3-3"/></svg>
+          <span>Alarms</span>
+        </button>
+        <button class="nav-item" data-view="music" title="Local Music">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <span>Music</span>
+        </button>
+        <button class="nav-item" data-view="map" title="Map">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6.5 9 4l6 2.5L21 4v13.5L15 20l-6-2.5L3 20z"/><path d="M9 4v13.5M15 6.5V20"/></svg>
+          <span>Map</span>
+        </button>
+        <button class="nav-item" data-view="files" title="Allowed Files">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>Files</span>
+        </button>
+        <button class="nav-item" data-view="voice" title="Voice Diagnostics">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
+          <span>Voice Test</span>
+        </button>
+        <button class="nav-item" data-view="security" title="Security & Audit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 4 6.5v5.5c0 4.7 3.4 8.2 8 9 4.6-.8 8-4.3 8-9V6.5z"/></svg>
+          <span>Security</span>
+        </button>
+        <button class="nav-item" data-view="settings" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="sidebar-offline-pill">
+          <span class="dot dot-ok"></span>
+          <span id="sidebar-offline-label">Offline Locked</span>
+        </div>
+        <div class="status-pill subtle" id="sidebar-ram-pill">
+          <span id="sidebar-ram-text">ORA -- MB</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <!-- Fired Alarm / Timer Banner -->
+      <div class="alert-banner hidden" id="alert-banner">
+        <div class="alert-banner-text">
+          <span class="dot dot-warn"></span>
+          <strong id="alert-banner-title">Alarm</strong>
+          <span id="alert-banner-msg"></span>
+        </div>
+        <button class="btn-secondary" id="dismiss-alert-btn">Dismiss</button>
+      </div>
+
+      <!-- HOME VIEW -->
+      <section class="view active" id="view-home">
+        <div class="home-grid">
+          <!-- Left Column: Clock + Next Alarm + Upcoming Calendar -->
+          <div class="col-stack">
+            <article class="card clock-card">
+              <div class="card-header">
+                <span class="card-kicker">LOCAL TIME</span>
+                <span class="chip" id="home-day-chip">--</span>
+              </div>
+              <div class="clock-big" id="home-clock">--:--</div>
+              <div class="clock-date" id="home-date">Loading date...</div>
+              <svg class="wave-line" viewBox="0 0 240 36" preserveAspectRatio="none" aria-hidden="true">
+                <path d="M0 24 Q 40 8, 80 20 T 160 16 T 240 12" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1.5"/>
+                <path d="M0 28 Q 55 18, 110 24 T 240 20" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
+              </svg>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <span class="card-kicker">NEXT ALARM / TIMER</span>
+                <span class="chip" id="home-alarm-chip">Local</span>
+              </div>
+              <div class="card-metric-sm" id="home-next-alarm">None scheduled</div>
+              <p class="card-sub" id="home-next-alarm-sub">No active alarms or timers.</p>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <span class="card-kicker">UPCOMING CALENDAR</span>
+                <span class="chip" id="home-cal-chip">0</span>
+              </div>
+              <div class="card-metric-sm" id="home-next-event">No upcoming events</div>
+              <p class="card-sub" id="home-next-event-sub">Local calendar is clear.</p>
+            </article>
+          </div>
+
+          <!-- Center Column: Neural Brain Hero + Command Input -->
+          <div class="col-center">
+            <article class="card brain-hero">
+              <div class="brain-topbar">
+                <div class="brain-state-badge">
+                  <span class="pulse-dot" id="brain-state-dot"></span>
+                  <span id="brain-state-label">IDLE</span>
+                </div>
+                <div class="brain-meta">
+                  <span class="chip chip-warn" id="home-cloud-chip">Gemini: Off</span>
+                  <span class="chip" id="wake-status-chip">Wake: "ORA" • Ctrl+F1</span>
+                </div>
+              </div>
+
+              <div class="brain-stage">
+                <canvas id="neural-canvas" width="460" height="360"></canvas>
+              </div>
+
+              <div class="command-bar">
+                <button class="mic-btn" id="ptt-btn" title="Push to talk">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <rect x="9" y="3" width="6" height="11" rx="3"/>
+                    <path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/>
+                  </svg>
+                  <span>Speak</span>
+                </button>
+                <button class="mic-btn live-btn" id="live-mode-btn" type="button" title="Toggle continuous turn-by-turn Jarvis Live mode with calm pauses">
+                  <span class="live-dot" aria-hidden="true"></span>
+                  <span id="live-mode-btn-label">Live Talk</span>
+                </button>
+                <input
+                  id="cmd-input"
+                  type="text"
+                  maxlength="500"
+                  placeholder="Ask ORA... e.g. 'open calculator', 'what time is it' (Ctrl+F1 to speak)"
+                  autocomplete="off"
+                />
+                <button class="send-btn" id="send-btn">Send</button>
+              </div>
+            </article>
+
+            <article class="card math-result-card hidden" id="math-result-card">
+              <div class="card-header">
+                <span class="card-kicker">CALCULATION</span>
+                <span class="chip" id="math-result-expr"></span>
+              </div>
+              <div class="math-result-value" id="math-result-value"></div>
+            </article>
+
+            <article class="card home-results-card hidden" id="home-results-card">
+              <div class="card-header">
+                <span class="card-kicker" id="home-results-kicker">RESULTS &amp; ANALYTICS</span>
+                <div class="page-actions">
+                  <span class="chip" id="results-meta-chip">Idle</span>
+                  <button class="btn-secondary result-copy-btn" id="home-results-save-btn" type="button" title="Save this plan or table to Desktop">Save to Desktop</button>
+                  <button class="btn-secondary result-copy-btn" id="home-results-clear-btn" type="button">Hide</button>
+                </div>
+              </div>
+              <p class="card-sub" id="results-query-label"></p>
+              <div class="results-blocks-grid" id="home-results-host"></div>
+            </article>
+
+            <article class="card transcript-card">
+              <div class="card-header">
+                <span class="card-kicker">RECENT TRANSCRIPT</span>
+                <span class="chip" id="transcript-count">0 turns</span>
+              </div>
+              <div class="transcript-list" id="transcript-list">
+                <div class="transcript-empty">Say "ORA", press Ctrl+F1, or type a command above.</div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Right Column: CPU/RAM Gauges + Mini Map -->
+          <div class="col-stack">
+            <article class="card telemetry-card">
+              <div class="card-header">
+                <span class="card-kicker">SYSTEM RESOURCES</span>
+                <span class="chip" id="cpu-cores-chip">-- cores</span>
+              </div>
+
+              <!-- Semicircle CPU Arc Meter (inspired by Flux dashboard) -->
+              <div class="arc-gauge-wrap">
+                <svg class="arc-gauge" viewBox="0 0 180 104">
+                  <path class="arc-track" d="M 20 90 A 70 70 0 0 1 160 90" />
+                  <path class="arc-fill" id="cpu-arc-fill" d="M 20 90 A 70 70 0 0 1 160 90" />
+                </svg>
+                <div class="arc-value">
+                  <span class="arc-pct" id="cpu-pct-text">0%</span>
+                  <span class="arc-label">CPU LOAD</span>
+                </div>
+              </div>
+
+              <!-- Circular RAM Ring + AIDE Footprint -->
+              <div class="ring-row">
+                <div class="ring-box">
+                  <svg class="ring-svg" viewBox="0 0 84 84">
+                    <circle class="ring-track" cx="42" cy="42" r="34" />
+                    <circle class="ring-fill" id="ram-ring-fill" cx="42" cy="42" r="34" />
+                  </svg>
+                  <div class="ring-center" id="ram-pct-text">0%</div>
+                </div>
+                <div class="ring-details">
+                  <div class="detail-row">
+                    <span class="detail-k">System RAM</span>
+                    <span class="detail-v" id="ram-gb-text">-- / -- GB</span>
+                  </div>
+                  <div class="detail-row">
+                    <span class="detail-k">ORA Budget</span>
+                    <span class="detail-v" id="aide-ram-text">-- MB / 600 MB</span>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="card mini-map-card" id="home-map-card">
+              <div class="card-header">
+                <span class="card-kicker">MAP PREVIEW</span>
+                <span class="chip" id="home-map-chip">Disabled</span>
+              </div>
+              <div class="mini-map-placeholder" id="home-map-open-btn">
+                <div class="grid-lines"></div>
+                <div class="mini-map-label" id="home-map-label">Offline map disabled</div>
+                <div class="mini-map-sub" id="home-map-sub">Tiles stay off unless enabled in Settings and Map is open</div>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- TASKS / APPS VIEW -->
+      <section class="view" id="view-tasks">
+        <div class="page-head">
+          <div>
+            <h2>Tasks &amp; Indexed Apps</h2>
+            <p class="page-sub">Apps discovered from Windows Start Menu shortcuts (.lnk) and safe built-ins. No raw shell execution.</p>
+          </div>
+          <div class="page-actions">
+            <input id="app-search" class="search-input" type="search" placeholder="Filter apps..." />
+            <button class="btn-secondary" id="refresh-apps-btn">Re-index</button>
+          </div>
+        </div>
+
+        <div class="quick-folders-row" id="quick-folders-row"></div>
+        <div class="apps-grid" id="apps-grid"></div>
+      </section>
+
+      <!-- CALENDAR VIEW -->
+      <section class="view" id="view-calendar">
+        <div class="page-head">
+          <div>
+            <h2>Local Calendar</h2>
+            <p class="page-sub">Stored locally in SQLite. Import or export <code>.ics</code> files safely inside your allowed folders.</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn-secondary" id="cal-import-btn">Import .ics</button>
+            <button class="btn-secondary" id="cal-export-btn">Export .ics</button>
+            <button class="btn-secondary" id="cal-gcal-btn">Open Google Calendar</button>
+          </div>
+        </div>
+
+        <div class="two-col-layout">
+          <article class="card form-card">
+            <div class="card-header">
+              <span class="card-kicker">NEW EVENT</span>
+            </div>
+            <div class="form-stack">
+              <label class="field">
+                <span>Title</span>
+                <input id="cal-title" type="text" maxlength="160" placeholder="e.g. Dentist appointment" />
+              </label>
+              <label class="field">
+                <span>Start</span>
+                <input id="cal-start" type="datetime-local" />
+              </label>
+              <label class="field">
+                <span>End (optional)</span>
+                <input id="cal-end" type="datetime-local" />
+              </label>
+              <label class="field">
+                <span>Location (optional)</span>
+                <input id="cal-location" type="text" maxlength="160" placeholder="Office, Clinic, Home..." />
+              </label>
+              <label class="field">
+                <span>Notes (optional)</span>
+                <textarea id="cal-notes" rows="3" maxlength="500" placeholder="Details..."></textarea>
+              </label>
+              <button class="send-btn" id="cal-add-btn">Add Event</button>
+              <div class="form-msg" id="cal-msg"></div>
+            </div>
+          </article>
+
+          <article class="card list-panel">
+            <div class="card-header">
+              <span class="card-kicker">SCHEDULED EVENTS</span>
+              <span class="chip" id="cal-count-chip">0 events</span>
+            </div>
+            <div class="item-list" id="cal-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ALARMS & TIMERS VIEW -->
+      <section class="view" id="view-alarms">
+        <div class="page-head">
+          <div>
+            <h2>Alarms &amp; Timers</h2>
+            <p class="page-sub">Runs in the local SQLite scheduler and keeps firing with sound &amp; toast alerts even when AIDE is minimized to the tray.</p>
+          </div>
+        </div>
+
+        <div class="two-col-layout equal">
+          <article class="card list-panel">
+            <div class="card-header">
+              <span class="card-kicker">ALARMS</span>
+              <span class="chip" id="alarm-count-chip">0</span>
+            </div>
+            <div class="inline-form">
+              <input id="alarm-time" type="time" value="07:30" />
+              <input id="alarm-label" type="text" maxlength="80" placeholder="Alarm label..." />
+              <label class="inline-check">
+                <input id="alarm-repeat" type="checkbox" />
+                <span>Daily</span>
+              </label>
+              <button class="send-btn" id="alarm-add-btn">Add</button>
+            </div>
+            <div class="form-msg" id="alarm-msg"></div>
+            <div class="item-list" id="alarm-list"></div>
+          </article>
+
+          <article class="card list-panel">
+            <div class="card-header">
+              <span class="card-kicker">COUNTDOWN TIMERS</span>
+              <span class="chip" id="timer-count-chip">0 active</span>
+            </div>
+            <div class="inline-form">
+              <input id="timer-mins" type="number" min="0" max="1440" value="5" placeholder="Min" />
+              <span class="unit-lbl">m</span>
+              <input id="timer-secs" type="number" min="0" max="59" value="0" placeholder="Sec" />
+              <span class="unit-lbl">s</span>
+              <input id="timer-label" type="text" maxlength="80" placeholder="Timer label..." />
+              <button class="send-btn" id="timer-add-btn">Start</button>
+            </div>
+            <div class="preset-row">
+              <button class="chip preset-btn" data-sec="60">1 min</button>
+              <button class="chip preset-btn" data-sec="300">5 min</button>
+              <button class="chip preset-btn" data-sec="900">15 min</button>
+              <button class="chip preset-btn" data-sec="1500">25 min</button>
+            </div>
+            <div class="form-msg" id="timer-msg"></div>
+            <div class="item-list" id="timer-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- MUSIC VIEW (Owned Local Files Only) -->
+      <section class="view" id="view-music">
+        <div class="page-head">
+          <div>
+            <h2>Local Music Library</h2>
+            <p class="page-sub">Plays owned audio files (<code>.mp3, .wav, .flac, .ogg, .m4a</code>) from <code id="music-root-label">config.yaml</code> and mood sub-folders. Offline only.</p>
+          </div>
+          <div class="page-actions">
+            <input id="music-search" class="search-input" type="search" placeholder="Filter tracks..." />
+            <button class="btn-secondary" id="music-rescan-btn">Rescan</button>
+          </div>
+        </div>
+
+        <article class="card now-playing-card">
+          <div class="np-top">
+            <div>
+              <span class="card-kicker">NOW PLAYING</span>
+              <div class="np-title" id="np-title">Nothing playing</div>
+              <div class="card-sub" id="np-sub">Select a mood folder or track below, or say "play happy music"</div>
+            </div>
+            <div class="np-controls">
+              <button class="btn-secondary" id="np-prev-btn">Prev</button>
+              <button class="send-btn" id="np-play-btn">Play</button>
+              <button class="btn-secondary" id="np-next-btn">Next</button>
+              <button class="chip filter-btn" id="np-shuffle-btn">Shuffle</button>
+            </div>
+          </div>
+          <div class="np-progress-row">
+            <span class="np-time" id="np-cur-time">00:00</span>
+            <input id="np-seek" type="range" min="0" max="100" value="0" />
+            <span class="np-time" id="np-dur-time">00:00</span>
+            <span class="unit-lbl">Vol</span>
+            <input id="np-vol" type="range" min="0" max="100" value="80" class="vol-slider" />
+          </div>
+          <audio id="aide-audio" preload="metadata"></audio>
+        </article>
+
+        <div class="mood-pills-row" id="music-mood-pills"></div>
+
+        <article class="card music-list-card">
+          <div class="card-header">
+            <span class="card-kicker">TRACKS</span>
+            <span class="chip" id="music-count-chip">0 tracks</span>
+          </div>
+          <div class="item-list" id="music-track-list"></div>
+        </article>
+      </section>
+
+      <!-- MAP VIEW -->
+      <section class="view" id="view-map">
+        <div class="page-head">
+          <div>
+            <h2>Local Map</h2>
+            <p class="page-sub">Bundled Leaflet dark theme. OpenStreetMap tiles are fetched ONLY while this view is open, tiles are enabled, and Offline Mode is off.</p>
+          </div>
+          <div class="page-actions">
+            <span class="chip" id="map-status-chip">Offline map disabled</span>
+            <label class="toggle-pill">
+              <input type="checkbox" id="map-tiles-toggle" />
+              <span>Enable OSM Tiles</span>
+            </label>
+          </div>
+        </div>
+
+        <article class="card map-card">
+          <div id="aide-map-canvas" class="map-canvas"></div>
+          <div id="map-disabled-overlay" class="map-disabled-overlay">
+            <div class="grid-lines"></div>
+            <div class="map-disabled-box">
+              <h3>Offline map disabled</h3>
+              <p id="map-disabled-reason">Enable OpenStreetMap tiles and turn off Offline Mode in Security or Settings to load map tiles. No search queries or personal data are sent.</p>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <!-- FILES VIEW -->
+      <section class="view" id="view-files">
+        <div class="page-head">
+          <div>
+            <h2>Safe File Browser</h2>
+            <p class="page-sub">Read-only access inside configured <code>allowed_roots</code>. Symlinks, NTFS junctions, and sensitive OS folders are blocked.</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn-secondary" id="files-roots-btn">Allowed Roots</button>
+          </div>
+        </div>
+        <div class="files-layout">
+          <div class="card files-list-card">
+            <div class="files-path" id="files-current-path">Allowed Roots</div>
+            <div class="files-list" id="files-list"></div>
+          </div>
+          <div class="card files-preview-card">
+            <div class="card-header">
+              <span class="card-kicker" id="file-preview-name">READ-ONLY PREVIEW</span>
+              <span class="chip">Data Only</span>
+            </div>
+            <pre class="file-preview-body" id="file-preview-body">Select a text file (.txt, .md, .csv, .json, .log) to view it safely.</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- VOICE TEST & DIAGNOSTICS VIEW -->
+      <section class="view" id="view-voice">
+        <div class="page-head">
+          <div>
+            <h2>Voice Diagnostics &amp; Test</h2>
+            <p class="page-sub">Inspect microphone permissions, pick your input device, monitor live audio levels, and test Wake Word, STT, and TTS offline.</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn-secondary" id="voice-refresh-btn">Refresh Devices</button>
+            <button class="send-btn" id="voice-ptt-test-btn">Record &amp; Transcribe</button>
+          </div>
+        </div>
+
+        <div class="voice-diag-grid">
+          <article class="card">
+            <div class="card-header">
+              <span class="card-kicker">MICROPHONE &amp; LEVEL</span>
+              <span class="chip" id="vdiag-mic-status">--</span>
+            </div>
+            <div class="form-stack">
+              <label class="field">
+                <span>Input Microphone</span>
+                <select id="vdiag-device-select" class="dark-select"></select>
+              </label>
+              <div class="meter-wrap">
+                <div class="meter-track"><div class="meter-fill" id="vdiag-level-bar"></div></div>
+                <div class="meter-meta">
+                  <span id="vdiag-level-val">Level: 0.00</span>
+                  <span id="vdiag-peak-val">Peak: 0.00</span>
+                  <button class="chip filter-btn" id="vdiag-reset-peak">Reset Peak</button>
+                </div>
+              </div>
+              <label class="field">
+                <span>Speech Threshold: <strong id="vdiag-thresh-label">0.014</strong></span>
+                <input id="vdiag-thresh-slider" type="range" min="0.004" max="0.060" step="0.002" value="0.014" />
+              </label>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <span class="card-kicker">WAKE WORD &amp; STT</span>
+              <span class="chip" id="vdiag-wake-count">0 triggers</span>
+            </div>
+            <div class="form-stack">
+              <label class="field">
+                <span>"ORA" Wake Sensitivity: <strong id="vdiag-sens-label">0.68</strong></span>
+                <input id="vdiag-sens-slider" type="range" min="0.30" max="0.95" step="0.02" value="0.68" />
+              </label>
+              <label class="field">
+                <span>Whisper STT Model (Offline)</span>
+                <select id="vdiag-stt-select" class="dark-select">
+                  <option value="small">small (GTX 1650 CUDA, highest accuracy)</option>
+                  <option value="base.en">base.en (~185 MB RAM, fast CPU)</option>
+                  <option value="tiny.en">tiny.en (~96 MB RAM, fastest)</option>
+                </select>
+              </label>
+              <div class="diag-kv">
+                <span class="detail-k">Last Wake Match</span>
+                <span class="detail-v" id="vdiag-last-wake">--</span>
+                <span class="detail-k">Last STT Output</span>
+                <span class="detail-v" id="vdiag-last-stt">--</span>
+                <span class="detail-k">STT Latency</span>
+                <span class="detail-v" id="vdiag-stt-ms">--</span>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-header">
+              <span class="card-kicker">TEXT TO SPEECH (OFFLINE)</span>
+              <span class="chip" id="vdiag-tts-ms">--</span>
+            </div>
+            <div class="form-stack">
+              <label class="field">
+                <span>Voice</span>
+                <select id="vdiag-tts-select" class="dark-select"></select>
+              </label>
+              <label class="field">
+                <span>Test Phrase</span>
+                <input id="vdiag-tts-input" type="text" value="ORA offline voice check. Systems are ready." maxlength="300" />
+              </label>
+              <div class="page-actions">
+                <button class="send-btn" id="vdiag-tts-btn">Speak Test</button>
+                <span class="form-msg" id="vdiag-tts-status"></span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <article class="card voice-log-card">
+          <div class="card-header">
+            <span class="card-kicker">LIVE VOICE LOG (data/voice.log)</span>
+            <span class="chip" id="vdiag-err-chip">No errors</span>
+          </div>
+          <pre class="file-preview-body" id="vdiag-log-box">Waiting for voice events...</pre>
+        </article>
+      </section>
+
+      <!-- SECURITY VIEW -->
+      <section class="view" id="view-security">
+        <div class="page-head">
+          <div>
+            <h2>Security &amp; Audit Log</h2>
+            <p class="page-sub">App-level network guard, path safety checks, and local audit trail.</p>
+          </div>
+          <div class="page-actions">
+            <label class="toggle-pill">
+              <input type="checkbox" id="sec-offline-toggle" />
+              <span>Offline Mode Kill Switch</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="sec-metrics-grid">
+          <article class="card">
+            <span class="card-kicker">NETWORK GUARD</span>
+            <div class="card-metric-sm" id="sec-guard-status">Active</div>
+            <p class="card-sub" id="sec-guard-detail">Blocks all outbound sockets except allowlisted targets.</p>
+          </article>
+          <article class="card">
+            <span class="card-kicker">BLOCKED NETWORK ATTEMPTS</span>
+            <div class="card-metric-sm" id="sec-blocked-net">0</div>
+            <p class="card-sub">Every unauthorized socket/DNS call is rejected and logged.</p>
+          </article>
+          <article class="card">
+            <span class="card-kicker">BLOCKED PATH / ACTIONS</span>
+            <div class="card-metric-sm" id="sec-blocked-act">0</div>
+            <p class="card-sub">Path traversal, symlink/junction escapes, and unlisted apps.</p>
+          </article>
+        </div>
+
+        <article class="card audit-card">
+          <div class="card-header">
+            <span class="card-kicker">AUDIT LOG</span>
+            <div class="filter-pills">
+              <button class="chip filter-btn active" data-cat="all">All</button>
+              <button class="chip filter-btn" data-cat="network">Network</button>
+              <button class="chip filter-btn" data-cat="action">Actions</button>
+            </div>
+          </div>
+          <div class="audit-table-wrap">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Category</th>
+                  <th>Action</th>
+                  <th>Target</th>
+                  <th>Status</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- SETTINGS VIEW -->
+      <section class="view" id="view-settings">
+        <div class="page-head">
+          <div>
+            <h2>Settings</h2>
+            <p class="page-sub">Runtime toggles are stored locally in <code>data/settings.json</code>. Folder allowlists live in <code>config.toml</code>.</p>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <article class="card setting-row">
+            <div>
+              <h3>Offline Wake Word ("ORA")</h3>
+              <p>Listen locally via Vosk restricted keyword grammar.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-wake-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Voice Replies (TTS)</h3>
+              <p>Speak responses offline using Kokoro-82M / Piper / Windows SAPI5.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-tts-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Speak Typed Replies</h3>
+              <p>Also read ORA's replies aloud when you type a command.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-speak-typed-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Local Ollama Chat (llama3.2:3b)</h3>
+              <p>Optional localhost-only chat fallback. Never accesses files or triggers actions.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-llm-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Cloud Brain (Gemini Free Tier)</h3>
+              <p>Optional Q&amp;A, comparisons, and charts when Tier 0 misses and Offline Mode is OFF.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-cloud-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Results &amp; Analytics Panel on Home</h3>
+              <p>Show structured comparison tables and charts on the Home screen above the transcript.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-cloud-results-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Live Web &amp; Weather Fetching</h3>
+              <p>Fetch live weather (Open-Meteo), trending charts, and public web facts when Cloud Brain is ON.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-cloud-live-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card cloud-settings-card">
+            <div class="card-header">
+              <span class="card-kicker">GEMINI CLOUD API KEY</span>
+              <div class="page-actions">
+                <span class="chip" id="cloud-usage-chip">Today: 0 / 200</span>
+                <span class="chip" id="cloud-key-status">key saved: no</span>
+              </div>
+            </div>
+            <div class="inline-form">
+              <input id="set-cloud-key-input" type="password" placeholder="Paste Gemini API key (write-only)" autocomplete="off" maxlength="256" />
+              <select id="set-cloud-humor-select" class="dark-select" title="Humor level">
+                <option value="dry">Humor: Dry</option>
+                <option value="light">Humor: Light</option>
+                <option value="off">Humor: Off</option>
+              </select>
+              <button class="send-btn" id="set-cloud-key-save-btn">Save</button>
+              <button class="btn-secondary" id="set-cloud-key-clear-btn">Clear</button>
+            </div>
+            <p class="form-msg" id="cloud-ready-status">Status: Checking cloud configuration...</p>
+            <p class="form-msg" id="cloud-settings-msg">Uses gemini-3.5-flash-lite automatically. Saving a key activates Gemini Cloud Brain right away.</p>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>OpenStreetMap Map Tiles</h3>
+              <p>Allow tile.openstreetmap.org requests ONLY while the Map tab is open and Offline Mode is off. Place search stays off.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-map-tiles-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card setting-row">
+            <div>
+              <h3>Offline Mode Kill Switch</h3>
+              <p>Blocks all external outbound network calls (including Map tiles and external links).</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="set-offline-toggle" />
+              <span class="slider"></span>
+            </label>
+          </article>
+
+          <article class="card settings-info-card">
+            <span class="card-kicker">ACTIVE CONFIGURATION</span>
+            <div class="info-kv" id="settings-info-kv"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Explicit Confirmation Modal (writes / external browser links) -->
+  <div class="modal-backdrop hidden" id="confirm-modal">
+    <div class="card modal-box">
+      <div class="card-header">
+        <span class="card-kicker">CONFIRMATION REQUIRED</span>
+      </div>
+      <h3 id="confirm-title">Confirm Action</h3>
+      <p class="card-sub" id="confirm-message"></p>
+      <div class="modal-actions">
+        <button class="btn-secondary" id="confirm-cancel-btn">Cancel</button>
+        <button class="send-btn" id="confirm-approve-btn">Allow</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/brain_canvas.js"></script>
+  <script src="/results.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
+

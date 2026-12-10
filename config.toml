@@ -1,0 +1,90 @@
+name = "ORA"
+
+[security]
+offline_mode = true                  # Master kill switch: blocks all external network requests
+max_read_bytes = 65536               # Max bytes read from any file (read-only)
+cloud_fallback_enabled = false       # Must stay false; cloud AI is disabled
+confirm_external_links = true        # Ask before opening external URLs in browser
+
+[llm]                                # Optional local brain (Ollama). Off by default to save RAM.
+enabled = false
+model = "llama3.2:3b"
+host = "http://localhost:11434"
+
+[cloud]                                # Optional Cloud Brain fallback when offline Tier 0 misses (off by default)
+enabled = false
+provider = "gemini"
+model = ""                             # User sets model name from Google AI Studio (e.g. gemini-3.5-flash-lite)
+timeout_sec = 20
+daily_request_cap = 200
+max_output_tokens = 2048
+user_title = "sir"
+humor = "dry"                          # dry | light | off
+show_results_panel = true              # Show visual plans, tables & charts panel on Home screen
+live_web_enabled = true                # Live weather, trending charts & public reference lookup (when cloud + online)
+
+[files]                              # Configured via config.yaml (see config.example.yaml)
+allowed_roots = []
+default_save_folder = "Desktop"
+default_list_folder = "documents"
+
+[apps]                               # Optional friendly aliases -> executable or Start Menu app name
+calculator = "calc.exe"
+notepad = "notepad.exe"
+paint = "mspaint.exe"
+
+[map]
+tiles_enabled = false                # OpenStreetMap tiles (Phase C)
+place_search_enabled = false         # Off by default
+
+[voice]
+enabled = true
+wake_word_enabled = true
+wake_phrases = ["ora", "hey ora", "aura", "hey aura", "hey aide", "hey aid"]
+wake_sensitivity = 0.68              # 0.30 (strict) .. 0.95 (sensitive)
+ptt_hotkey = "ctrl+f1"               # Global Windows hotkey for Push-to-Talk everywhere
+listen_timeout_sec = 5.0             # Auto-close listening after inactivity & play close sound
+follow_up_window_sec = 8.0           # Seconds to stay listening after a reply without re-waking
+endpoint_silence_short_sec = 1.05    # Post-speech silence cutoff for utterances < 3.0s
+endpoint_silence_long_sec = 0.85     # Post-speech silence cutoff for utterances >= 3.0s
+live_mode_enabled = false            # Continuous turn-by-turn Jarvis Live conversation mode
+live_mode_silence_sec = 2.2          # Calm pause tolerance mid-sentence during Live Mode
+live_mode_max_sec = 45.0             # Max capture duration per turn during Live Mode
+live_mode_wait_sec = 25.0            # Inactivity wait per turn during Live Mode
+chimes_enabled = true                # Play distinct trigger, thinking & timeout-close chimes
+stt_model = "small"                  # Local faster-whisper model ("small", "base.en", "tiny.en")
+stt_device = "auto"                  # "auto" (GTX 1650 CUDA int8_float16 -> CPU int8 fallback), "cuda", or "cpu"
+vosk_model_dir = "models/vosk-model-small-en-us-0.15"
+whisper_cache_dir = "models/whisper"
+kokoro_dir = "models/tts/kokoro"
+piper_dir = "models/tts/piper"
+speech_threshold = 0.014             # Mic RMS threshold for speech capture
+input_device = -1                    # -1 = Smart default (avoids Bluetooth HFP call-mode mics)
+tts_enabled = true
+speak_typed_replies = false          # Also speak replies when you type commands
+tts_voice = "kokoro:bm_george"       # Refined British male (Kokoro Ack-cached + tuned Piper fallback)
+tts_rate = 175
+stt_idle_unload_sec = 1800           # Seconds before idle CUDA Whisper unloads (CPU fallback stays <= 300s)
+tts_idle_unload_sec = 900            # Seconds before idle neural TTS models unload
+
+[email]                              # Out of scope for this milestone (kept disabled)
+enabled = false
+address = ""
+imap_host = "imap.gmail.com"
+drafts_folder = "[Gmail]/Drafts"
+
+[music]                              # Local owned audio files only (library_root loaded from config.yaml)
+enabled = true
+library_root = ""
+spotify_enabled = false
+
+[contacts]                           # Reserved for future email drafts
+# contact_name = "user@example.com"
+
+[moods]                              # Reserved for later local music library phase
+happy = "happy"
+sad = "sad"
+chill = "chill"
+focus = "focus"
+workout = "workout"
+party = "party"

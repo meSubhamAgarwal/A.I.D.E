@@ -1,0 +1,39 @@
+# Environments & secrets
+.env
+.env.*
+!.env.example
+credentials.json
+token.json
+config.yaml
+
+# Python & Node environments / caches
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+dist/
+build/
+node_modules/
+
+# Runtime data, logs, memory & history
+data/
+logs/
+*.log
+memory/
+history/
+*history*/
+*.db
+*.sqlite
+*.sqlite3
+
+# Audio recordings & model weights
+*.wav
+*.mp3
+models/
+*.bin
+*.pt
+*.onnx
