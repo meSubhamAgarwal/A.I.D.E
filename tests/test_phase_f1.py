@@ -26,8 +26,8 @@ def test_voice_wake_tuning_and_diagnostics(safe_sandbox: pathlib.Path) -> None:
 
     # Accepts valid wake phrase with good confidence
     res_good = json.dumps({
-        "text": "hey aide",
-        "result": [{"word": "hey", "conf": 0.9}, {"word": "aide", "conf": 0.85}],
+        "text": "hey jarvis",
+        "result": [{"word": "hey", "conf": 0.9}, {"word": "jarvis", "conf": 0.85}],
     })
     assert engine._check_wake_phrase(res_good, is_partial=False) is True
 
@@ -35,14 +35,14 @@ def test_voice_wake_tuning_and_diagnostics(safe_sandbox: pathlib.Path) -> None:
     engine._last_wake_ts = 0.0
     engine._wake_sensitivity = 0.35
     res_weak = json.dumps({
-        "text": "hey aid",
-        "result": [{"word": "hey", "conf": 0.45}, {"word": "aid", "conf": 0.40}],
+        "text": "okay jarvis",
+        "result": [{"word": "okay", "conf": 0.45}, {"word": "jarvis", "conf": 0.40}],
     })
     assert engine._check_wake_phrase(res_weak, is_partial=False) is False
 
     diag = engine.diagnostics()
     assert diag["wake_count"] == 1
-    assert "hey aide" in diag["last_wake_text"]
+    assert "hey jarvis" in diag["last_wake_text"]
     assert log_file.is_file()
     assert "Rejected" in log_file.read_text(encoding="utf-8")
 
@@ -63,7 +63,7 @@ def test_voice_tts_worker_and_device_lists(safe_sandbox: pathlib.Path) -> None:
     engine._tts_thread = threading.Thread(target=engine._tts_loop, daemon=True)
     engine._tts_thread.start()
     try:
-        res = engine.test_tts("Testing AIDE Part F1.")
+        res = engine.test_tts("Testing Jarvis Part F1.")
         assert res["ok"] is True
         assert res["error"] == ""
     finally:

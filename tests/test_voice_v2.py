@@ -107,11 +107,11 @@ def test_capture_continuity_pause_and_quiet_speech(safe_sandbox: pathlib.Path) -
         config.ROOT,
         cfg,
         log_path=safe_sandbox / "voice.log",
-        initial_prompt_fn=lambda: "AIDE desktop commands: open Calculator, Chrome, Spotify, set volume.",
+        initial_prompt_fn=lambda: "Jarvis desktop commands: open Calculator, Chrome, Spotify, set volume.",
     )
     try:
         # 1. Connected speech across wake trigger (pre_roll + non-drained audio_q + wake strip)
-        wake_tail = _synth_16k_f32(tts, "Hey AIDE.")
+        wake_tail = _synth_16k_f32(tts, "Hey Jarvis.")
         cmd_part = _synth_16k_f32(tts, "open Calculator.")
         pre_roll: deque[np.ndarray] = deque(maxlen=32)
         wake_i16 = np.clip(wake_tail * 32768.0, -32768, 32767).astype(np.int16)
@@ -122,7 +122,7 @@ def test_capture_continuity_pause_and_quiet_speech(safe_sandbox: pathlib.Path) -
         _push_chunks(q1, np.zeros(int(1.2 * SR), dtype=np.float32))
         txt1 = engine._capture_and_transcribe(q1, pre_roll=pre_roll, drain_initial=False, strip_wake=True)
         assert "calculator" in txt1.lower()
-        assert not txt1.lower().startswith("hey aide")
+        assert not txt1.lower().startswith("hey jarvis")
 
         # 2. Mid-sentence 0.85s breathing pause must NOT truncate second half of utterance
         part_a = _synth_16k_f32(tts, "Open Calculator")
@@ -166,10 +166,11 @@ def test_low_confidence_filter_rejects_noise_hallucinations(safe_sandbox: pathli
     assert engine._filter_confident_segments(good_segs) == "Open Calculator."
     assert engine._last_stt_rejected == 0
 
-    # Word-boundary wake guard must NOT trigger on "hey aiden" via substring "hey aid"
+    # Word-boundary wake guard must NOT trigger on "hey travis" or "hey jarvison"
     import json
-    assert engine._check_wake_phrase(json.dumps({"text": "hey aiden", "result": [{"word": "hey", "conf": 0.9}, {"word": "aiden", "conf": 0.9}]})) is False
-    assert engine._check_wake_phrase(json.dumps({"text": "hey aide", "result": [{"word": "hey", "conf": 0.9}, {"word": "aide", "conf": 0.9}]})) is True
+    assert engine._check_wake_phrase(json.dumps({"text": "hey jarvison", "result": [{"word": "hey", "conf": 0.9}, {"word": "jarvison", "conf": 0.9}]})) is False
+    assert engine._check_wake_phrase(json.dumps({"text": "hey travis", "result": [{"word": "hey", "conf": 0.9}, {"word": "travis", "conf": 0.9}]})) is False
+    assert engine._check_wake_phrase(json.dumps({"text": "hey jarvis", "result": [{"word": "hey", "conf": 0.9}, {"word": "jarvis", "conf": 0.9}]})) is True
 
 
 def test_tts_phase3_speed_cache_ort_and_pipelining(
@@ -300,12 +301,21 @@ def test_ora_wake_chimes_followup_window_and_ctrl_f1_hotkey(
     cfg = config.load()
     engine = VoiceEngine(config.ROOT, cfg, log_path=safe_sandbox / "voice.log")
 
-    # 1. ORA wake phrase recognition + prefix stripping
-    assert engine._check_wake_phrase(json.dumps({"text": "ora", "result": [{"word": "ora", "conf": 0.9}]})) is True
+    # 1. Jarvis wake phrase recognition + prefix stripping + Brain._strip_leading_vocative
+    from aide.brain import Brain
+    assert engine._check_wake_phrase(json.dumps({"text": "jarvis", "result": [{"word": "jarvis", "conf": 0.9}]})) is True
     engine._last_wake_ts = 0.0
-    assert engine._check_wake_phrase(json.dumps({"text": "hey ora", "result": [{"word": "hey", "conf": 0.9}, {"word": "ora", "conf": 0.9}]})) is True
-    assert engine._strip_wake_prefix("ORA, open Spotify.") == "open Spotify."
-    assert engine._strip_wake_prefix("Hey Aura, set timer 2 minutes.") == "set timer 2 minutes."
+    assert engine._check_wake_phrase(json.dumps({"text": "hey jarvis", "result": [{"word": "hey", "conf": 0.9}, {"word": "jarvis", "conf": 0.9}]})) is True
+    engine._last_wake_ts = 0.0
+    assert engine._check_wake_phrase(json.dumps({"text": "okay jarvis", "result": [{"word": "okay", "conf": 0.9}, {"word": "jarvis", "conf": 0.9}]})) is True
+    engine._last_wake_ts = 0.0
+    assert engine._check_wake_phrase(json.dumps({"text": "wake up jarvis", "result": [{"word": "wake", "conf": 0.9}, {"word": "up", "conf": 0.9}, {"word": "jarvis", "conf": 0.9}]})) is True
+    assert engine._strip_wake_prefix("Jarvis, open Spotify.") == "open Spotify."
+    assert engine._strip_wake_prefix("Hey Jarvis, set timer 2 minutes.") == "set timer 2 minutes."
+    assert engine._strip_wake_prefix("Okay Jarvis, what time is it?") == "what time is it?"
+    assert Brain._strip_leading_vocative("Jarvis, open Calculator.") == "open Calculator."
+    assert Brain._strip_leading_vocative("Hey Jarvis, open Calculator.") == "open Calculator."
+    assert Brain._strip_leading_vocative("Okay Jarvis, open Calculator.") == "open Calculator."
 
     # 2. Synthesized trigger & timeout-close chimes fire cleanly on inactivity
     chimes_played: list[str] = []

@@ -46,10 +46,12 @@ def format_cloud_result_as_document(
     spoken: str = "",
     blocks: list[dict[str, Any]] | None = None,
     ext: str = ".txt",
+    assistant_name: str = "Jarvis",
 ) -> str:
     """Format a structured assistant reply (spoken + blocks) into a clean shareable .txt/.md/.html document."""
     fmt = (ext or ".txt").lower()
-    clean_title = (title or query or "ORA Assistant Notes").strip().strip(".?!")[:100]
+    asst = (assistant_name or "Jarvis").strip() or "Jarvis"
+    clean_title = (title or query or f"{asst} Assistant Notes").strip().strip(".?!")[:100]
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     blks = list(blocks or [])
 
@@ -63,7 +65,7 @@ def format_cloud_result_as_document(
             "table{border-collapse:collapse;width:100%;margin:14px 0} th,td{border:1px solid #ccc;padding:8px 10px;text-align:left}"
             "th{background:#f3f5f8} .note{color:#555;font-size:13px}</style></head><body>",
             f"<h1>{html.escape(clean_title)}</h1>",
-            f"<div class='meta'>Saved by ORA • {html.escape(stamp)}</div>",
+            f"<div class='meta'>Saved by {html.escape(asst)} • {html.escape(stamp)}</div>",
         ]
         if spoken:
             parts.append(f"<p><strong>Summary:</strong> {html.escape(spoken)}</p>")
@@ -103,7 +105,7 @@ def format_cloud_result_as_document(
     lines: list[str] = []
     if fmt == ".md":
         lines.append(f"# {clean_title}")
-        lines.append(f"_Saved by ORA on {stamp}_")
+        lines.append(f"_Saved by {asst} on {stamp}_")
         lines.append("")
         if spoken:
             lines.append(f"**Summary:** {spoken}")
@@ -141,7 +143,7 @@ def format_cloud_result_as_document(
     # Plain readable .txt (best for Notepad, mobile, WhatsApp, and sharing with family)
     lines.append(clean_title.upper())
     lines.append("=" * min(64, max(16, len(clean_title))))
-    lines.append(f"Saved by ORA • {stamp}")
+    lines.append(f"Saved by {asst} • {stamp}")
     lines.append("")
     if spoken and not any(b.get("type") == "text" for b in blks):
         lines.append(spoken)

@@ -290,8 +290,8 @@ def validate_cloud_payload(data: Any) -> dict[str, Any]:
     return {"spoken": spoken, "blocks": clean_blocks}
 
 
-def _extract_spoken_fallback(raw_obj: Any, raw_text: str) -> str:
-    """Safely salvage concise spoken text only when retry still fails strict schema."""
+def _extract_spoken_fallback(raw_obj: Any, raw_text: str) -> str | None:
+    """Safely salvage concise spoken text only when retry still fails strict schema, or None if unsalvageable."""
     if isinstance(raw_obj, dict) and isinstance(raw_obj.get("spoken"), str):
         cand = _HTML_TAG_RE.sub("", _SCRIPT_BLOCK_RE.sub("", raw_obj["spoken"]))
         cand = re.sub(r"\s+", " ", cand).strip()
@@ -309,7 +309,7 @@ def _extract_spoken_fallback(raw_obj: Any, raw_text: str) -> str:
             joined = " ".join(sentences[:2]).strip()
             if joined:
                 return joined[:280]
-    return "I ran into a formatting hiccup with that reply, sir."
+    return None
 
 
 def generate_validated_cloud_response(
@@ -318,6 +318,9 @@ def generate_validated_cloud_response(
     messages: list[dict[str, str]],
     *,
     max_repairs: int = 1,
+    tools: list[dict[str, Any]] | None = None,
+    tool_executor: Any | None = None,
+    max_tool_iterations: int = 4,
 ) -> tuple[dict[str, Any], int, int, bool]:
     """Call provider, validate strictly, retry once on invalid JSON/schema, or fall back to spoken text only.
 
@@ -327,22 +330,35 @@ def generate_validated_cloud_response(
     resp_total = 0
     last_raw_text = ""
     last_obj: Any = None
+    last_exc: BaseException | None = None
     cur_messages = list(messages)
 
     for attempt in range(max_repairs + 1):
         try:
-            raw_obj = provider.generate(system, cur_messages, CLOUD_RESPONSE_JSON_SCHEMA)
+            if tools and tool_executor is not None and hasattr(provider, "generate_with_tools"):
+                raw_obj = provider.generate_with_tools(
+                    system,
+                    cur_messages,
+                    tools=tools,
+                    tool_executor=tool_executor,
+                    schema=CLOUD_RESPONSE_JSON_SCHEMA,
+                    max_iterations=max_tool_iterations,
+                )
+            else:
+                raw_obj = provider.generate(system, cur_messages, CLOUD_RESPONSE_JSON_SCHEMA)
             req_b, resp_b = getattr(provider, "last_io_bytes", (0, 0))
             req_total += int(req_b)
             resp_total += int(resp_b)
             last_obj = raw_obj
             return validate_cloud_payload(raw_obj), req_total, resp_total, False
         except CloudInvalidJsonError as exc:
+            last_exc = exc
             req_total += int(exc.request_bytes)
             resp_total += int(exc.response_bytes)
             last_raw_text = exc.raw_text
             err_reason = str(exc)
         except CloudSchemaError as exc:
+            last_exc = exc
             err_reason = str(exc)
             last_raw_text = json.dumps(last_obj, ensure_ascii=False)[:400] if last_obj is not None else ""
 
@@ -361,4 +377,9 @@ def generate_validated_cloud_response(
             },
         ]
 
-    return {"spoken": _extract_spoken_fallback(last_obj, last_raw_text), "blocks": []}, req_total, resp_total, True
+    salvaged = _extract_spoken_fallback(last_obj, last_raw_text)
+    if salvaged:
+        return {"spoken": salvaged, "blocks": []}, req_total, resp_total, True
+    if last_exc is not None:
+        raise last_exc
+    raise CloudSchemaError("Cloud response did not match required output format.")

@@ -66,7 +66,7 @@ class GlobalHotkeyListener:
             return self._active
         self._stop_event.clear()
         self._ready.clear()
-        self._thread = threading.Thread(target=self._run, name="ora-hotkey", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="aide-hotkey", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=1.5)
         return self._active

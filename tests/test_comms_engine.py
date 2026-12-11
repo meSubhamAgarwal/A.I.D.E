@@ -79,7 +79,7 @@ def test_brain_boss_greetings_silent_micro_music_batch_and_math_hesitation(
 
     try:
         # 1. Greetings, wake-calls, check-ins & farewells
-        assert brain.handle("Hey AIDE wake up.") == "At your service, sir."
+        assert brain.handle("Hey Jarvis wake up.") == "At your service, sir."
         assert brain.last_should_speak is True
         assert "good morning, sir" in brain.handle("Good morning.").lower()
         assert "good evening, sir" in brain.handle("Good evening.").lower()
@@ -95,6 +95,7 @@ def test_brain_boss_greetings_silent_micro_music_batch_and_math_hesitation(
         assert "100" in r_math
 
         # 3. Close dedup + consolidated missing reply ("Calculator's. Calculator and Notepad.")
+        monkeypatch.setattr(brain._app_ctrl, "find_running_indexed", lambda q=None: [])
         r_close_dup = brain.handle("Close Calculator's. Calculator and Notepad.")
         assert r_close_dup == "Neither Calculator nor Notepad is running right now, sir."
 
@@ -110,10 +111,11 @@ def test_brain_boss_greetings_silent_micro_music_batch_and_math_hesitation(
 
         # 5. Micro music tasks execute cleanly & silently (last_should_speak == False),
         #    and new controls (next/prev/forward/shuffle/random) all work
-        assert brain.handle("Pause the music") == "Paused playback."
-        assert brain.last_should_speak is False and cmds[-1][0] == "pause"
+        r_rand = brain.handle("Play a random song")
+        assert "random" in r_rand.lower() and cmds[-1][0] == "play_queue" and len(cmds[-1][1]) == 2
+        assert brain.last_should_speak is True
 
-        assert brain.handle("Skip to next song") == "Skipped."
+        assert brain.handle("Next song") == "Skipped."
         assert brain.last_should_speak is False and cmds[-1][0] == "next"
 
         assert brain.handle("Previous song") == "Previous track."
@@ -122,12 +124,11 @@ def test_brain_boss_greetings_silent_micro_music_batch_and_math_hesitation(
         assert brain.handle("Skip forward") == "Skipped forward 15 seconds."
         assert brain.last_should_speak is False and cmds[-1][0] == "forward"
 
+        assert brain.handle("Pause the music") == "Paused playback."
+        assert brain.last_should_speak is False and cmds[-1][0] == "pause"
+
         assert brain.handle("Shuffle the queue") == "Shuffle enabled for the queue."
         assert brain.last_should_speak is False and cmds[-1][0] == "shuffle"
-
-        r_rand = brain.handle("Play a random song")
-        assert "random" in r_rand.lower() and cmds[-1][0] == "play_queue" and len(cmds[-1][1]) == 2
-        assert brain.last_should_speak is True
 
         # 6. Technical stats still include required keywords + sir
         r_stats = brain.handle("How much RAM is AIDE using?")

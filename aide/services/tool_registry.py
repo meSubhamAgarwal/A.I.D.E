@@ -9,6 +9,37 @@ from ..security.audit import AuditLogger
 
 RiskLevel = Literal["safe", "confirm"]
 
+_JSON_SCHEMA_TYPES = {
+    "string": "string",
+    "str": "string",
+    "int": "integer",
+    "integer": "integer",
+    "float": "number",
+    "number": "number",
+    "bool": "boolean",
+    "boolean": "boolean",
+}
+
+_RISKY_TOOL_TOKENS = (
+    "delete",
+    "remove",
+    "rename",
+    "send",
+    "run",
+    "exec",
+    "shell",
+    "force_close",
+    "close_all",
+)
+
+
+def is_risky_tool(name: str, spec: "ToolSpec | None" = None) -> bool:
+    """Return True if executing the tool requires explicit user confirmation."""
+    if spec is not None and spec.risk_level == "confirm":
+        return True
+    low = (name or "").strip().lower()
+    return any(tok in low for tok in _RISKY_TOOL_TOKENS)
+
 
 @dataclass(frozen=True)
 class ToolSpec:
@@ -54,6 +85,29 @@ class ToolRegistry:
             }
             for t in self._tools.values()
         ]
+
+    def to_gemini_declarations(self) -> list[dict[str, Any]]:
+        """Convert every registered tool into a Gemini functionDeclaration dict."""
+        decls: list[dict[str, Any]] = []
+        for t in self._tools.values():
+            props: dict[str, Any] = {}
+            for arg_name, raw_type in t.args_schema.items():
+                json_type = _JSON_SCHEMA_TYPES.get(str(raw_type or "string").strip().lower(), "string")
+                props[arg_name] = {
+                    "type": json_type,
+                    "description": arg_name.replace("_", " "),
+                }
+            decls.append(
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": {
+                        "type": "object",
+                        "properties": props,
+                    },
+                }
+            )
+        return decls
 
     def execute(
         self,

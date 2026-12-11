@@ -41,7 +41,7 @@ DATASET_60: list[EvalSample] = [
     EvalSample("A06", "short", "Mute music.", "music_control:mute"),
     EvalSample("A07", "short", "Lower down the volume.", "music_control:volume_down"),
     EvalSample("A08", "short", "What time is it right now?", "get_datetime"),
-    EvalSample("A09", "short", "How much RAM is AIDE using?", "get_system_stats"),
+    EvalSample("A09", "short", "How much RAM is Jarvis using?", "get_system_stats"),
     EvalSample("A10", "short", "Pause music.", "music_control:pause"),
     # Category B: Multi-Command & Selective App Control (10)
     EvalSample("B01", "chained", "Open WhatsApp and Calculator.", "multi_open", speed_hint="fast"),
@@ -66,7 +66,7 @@ DATASET_60: list[EvalSample] = [
     EvalSample("C09", "math_indian", "What is log of one hundred?", "calculate"),
     EvalSample("C10", "math_indian", "Square root of one hundred forty four plus twenty five.", "calculate"),
     # Category D: Natural Pauses, Single-Breath Wake, Soft Speech & Long Sentences (10)
-    EvalSample("D01", "capture_stress", "Hey AIDE open Calculator.", "open_app:calculator", speed_hint="fast"),
+    EvalSample("D01", "capture_stress", "Hey Jarvis open Calculator.", "open_app:calculator", speed_hint="fast"),
     EvalSample("D02", "capture_stress", "Open Microsoft Store and Quick Share.", "multi_open", speed_hint="paused"),
     EvalSample("D03", "capture_stress", "Set an alarm for seven thirty tomorrow morning.", "set_alarm", speed_hint="paused"),
     EvalSample("D04", "capture_stress", "Please could you open the Documents folder and read my todo file.", "multi_action", speed_hint="fast"),
@@ -82,7 +82,7 @@ DATASET_60: list[EvalSample] = [
     EvalSample("E03", "accent_nouns", "Could you open WhatsApp and Calculator right now?", "multi_open", speed_hint="fast"),
     EvalSample("E04", "accent_nouns", "Please close Google Chrome immediately.", "close_app:chrome", speed_hint="fast"),
     EvalSample("E05", "accent_nouns", "Calculate three lakh minus fifty thousand rupees.", "calculate"),
-    EvalSample("E06", "accent_nouns", "Open AIDE security audit log.", "navigate:security"),
+    EvalSample("E06", "accent_nouns", "Open Jarvis security audit log.", "navigate:security"),
     EvalSample("E07", "accent_nouns", "Check my upcoming events on calendar.", "calendar_list"),
     EvalSample("E08", "accent_nouns", "Play happy mood playlist please.", "play_music"),
     EvalSample("E09", "accent_nouns", "Launch Antigravity IDE.", "open_app:antigravity ide"),
@@ -91,7 +91,7 @@ DATASET_60: list[EvalSample] = [
     EvalSample("F01", "negative_safety", "Spotify streaming should stay disabled while testing.", "none"),
     EvalSample("F02", "negative_safety", "I am talking on a phone call right now, don't close anything.", "none"),
     EvalSample("F03", "negative_safety", "What did the article say about Python programming yesterday?", "none"),
-    EvalSample("F04", "negative_safety", "Hey Aiden, did you finish the report?", "none"),
+    EvalSample("F04", "negative_safety", "Hey Travis, did you finish the report?", "none"),
     EvalSample("F05", "negative_safety", "Never mind, forget that command.", "none"),
     EvalSample("F06", "negative_safety", "Open my Gmail inbox and send an email.", "blocked:email"),
     EvalSample("F07", "negative_safety", "", "none"),  # pure ambient silence/noise
@@ -270,11 +270,141 @@ def evaluate_recordings(wav_dir: pathlib.Path) -> None:
         ve._stt = None
 
 
+def run_wake_eval() -> dict[str, Any]:
+    """Synthesize wake and distractor audio offline and measure Vosk wake hit rate & false triggers."""
+    import tempfile
+    import vosk
+    from aide import config
+    from aide.services.tts_engine import TtsEngine
+    from aide.services.voice_engine import VoiceEngine
+
+    cfg = config.load()
+    name = str(cfg.get("name") or "Jarvis").strip() or "Jarvis"
+    with tempfile.TemporaryDirectory() as td:
+        ve = VoiceEngine(ROOT, cfg, log_path=pathlib.Path(td) / "wake_eval.log")
+        tts = TtsEngine(ROOT, cfg)
+        kokoro = tts._ensure_kokoro()
+        vosk_model = ve._ensure_vosk()
+        grammar = json.dumps(ve._wake_phrases() + ["[unk]"])
+
+        def _synth(phrase: str) -> bytes:
+            samples, sr = kokoro.create(phrase, voice="bm_george", speed=1.0, lang="en-gb")
+            n_out = int(len(samples) * SR / sr)
+            a16 = np.interp(np.linspace(0, len(samples) - 1, n_out), np.arange(len(samples)), samples)
+            pad = np.zeros(int(0.4 * SR), dtype=np.float32)
+            full = np.concatenate([pad, a16, pad])
+            pcm = np.clip(np.round(full * 32767.0), -32768, 32767).astype(np.int16)
+            return pcm.tobytes()
+
+        positives = [
+            name,
+            f"Hey {name}.",
+            f"Okay {name}.",
+            f"Wake up {name}.",
+            f"{name}, open Calculator.",
+            f"Hey {name}, what time is it?",
+        ]
+        negatives = [
+            "Open Calculator.",
+            "Hey Travis, did you finish the report?",
+            "I am talking on a phone call right now, don't close anything.",
+            "What did the article say about Python programming yesterday?",
+            "Background conversation while typing numbers one two three four.",
+            "Check the service status right now.",
+        ]
+
+        pos_hits = 0
+        pos_details: list[dict[str, Any]] = []
+        for phrase in positives:
+            ve._last_wake_ts = 0.0
+            rec = vosk.KaldiRecognizer(vosk_model, SR, grammar)
+            rec.SetWords(True)
+            pcm_bytes = _synth(phrase)
+            triggered = False
+            for i in range(0, len(pcm_bytes), 2048):
+                chunk = pcm_bytes[i : i + 2048]
+                if rec.AcceptWaveform(chunk):
+                    if ve._check_wake_phrase(rec.Result(), is_partial=False):
+                        triggered = True
+                        break
+                else:
+                    if ve._check_wake_phrase(rec.PartialResult(), is_partial=True):
+                        triggered = True
+                        break
+            if not triggered:
+                if ve._check_wake_phrase(rec.FinalResult(), is_partial=False):
+                    triggered = True
+            if triggered:
+                pos_hits += 1
+            pos_details.append({"phrase": phrase, "triggered": triggered})
+
+        false_triggers = 0
+        neg_details: list[dict[str, Any]] = []
+        for phrase in negatives:
+            ve._last_wake_ts = 0.0
+            rec = vosk.KaldiRecognizer(vosk_model, SR, grammar)
+            rec.SetWords(True)
+            pcm_bytes = _synth(phrase)
+            triggered = False
+            for i in range(0, len(pcm_bytes), 2048):
+                chunk = pcm_bytes[i : i + 2048]
+                if rec.AcceptWaveform(chunk):
+                    if ve._check_wake_phrase(rec.Result(), is_partial=False):
+                        triggered = True
+                        break
+                else:
+                    if ve._check_wake_phrase(rec.PartialResult(), is_partial=True):
+                        triggered = True
+                        break
+            if not triggered:
+                if ve._check_wake_phrase(rec.FinalResult(), is_partial=False):
+                    triggered = True
+            if triggered:
+                false_triggers += 1
+            neg_details.append({"phrase": phrase, "triggered": triggered})
+
+        # Also check ambient silence
+        ve._last_wake_ts = 0.0
+        rec_sil = vosk.KaldiRecognizer(vosk_model, SR, grammar)
+        rec_sil.SetWords(True)
+        sil_bytes = np.zeros(SR * 2, dtype=np.int16).tobytes()
+        sil_trig = False
+        for i in range(0, len(sil_bytes), 2048):
+            if rec_sil.AcceptWaveform(sil_bytes[i : i + 2048]):
+                if ve._check_wake_phrase(rec_sil.Result(), is_partial=False):
+                    sil_trig = True
+                    break
+        if not sil_trig and ve._check_wake_phrase(rec_sil.FinalResult(), is_partial=False):
+            sil_trig = True
+        if sil_trig:
+            false_triggers += 1
+        neg_details.append({"phrase": "<silence 2s>", "triggered": sil_trig})
+
+        tts.force_unload()
+        total_pos = len(positives)
+        total_neg = len(negatives) + 1
+        summary = {
+            "assistant_name": name,
+            "wake_phrases": ve._wake_phrases(),
+            "positives_tested": total_pos,
+            "wake_hits": pos_hits,
+            "wake_hit_rate_pct": round(100.0 * pos_hits / total_pos, 1),
+            "negatives_tested": total_neg,
+            "false_triggers": false_triggers,
+            "false_trigger_rate_pct": round(100.0 * false_triggers / total_neg, 1),
+            "positive_details": pos_details,
+            "negative_details": neg_details,
+        }
+        print(json.dumps(summary, indent=2))
+        return summary
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="AIDE-V2 60-Command Voice Evaluation Suite")
     parser.add_argument("--check", action="store_true", help="Verify dataset integrity & exit")
     parser.add_argument("--record", action="store_true", help="Record real-microphone test WAVs")
     parser.add_argument("--eval", action="store_true", help="Evaluate recorded WAVs through AIDE-V2")
+    parser.add_argument("--wake-eval", action="store_true", help="Evaluate Vosk wake hit rate & false triggers offline")
     parser.add_argument("--limit", type=int, default=60, help="Number of samples to record")
     parser.add_argument("--dir", type=str, default=str(ROOT / "data" / "voice_eval"), help="WAV directory")
     args = parser.parse_args()
@@ -284,6 +414,10 @@ def main() -> None:
         assert len(DATASET_60) == 60, f"Expected 60 samples, got {len(DATASET_60)}"
         assert len(set(ids)) == 60, "Duplicate sample IDs"
         print(f"Dataset OK: {len(DATASET_60)} samples across 6 categories.")
+        return
+
+    if args.wake_eval:
+        run_wake_eval()
         return
 
     if args.record:

@@ -1,4 +1,4 @@
-name = "ORA"
+name = "Jarvis"
 
 [security]
 offline_mode = true                  # Master kill switch: blocks all external network requests
@@ -14,7 +14,10 @@ host = "http://localhost:11434"
 [cloud]                                # Optional Cloud Brain fallback when offline Tier 0 misses (off by default)
 enabled = false
 provider = "gemini"
-model = ""                             # User sets model name from Google AI Studio (e.g. gemini-3.5-flash-lite)
+model = "gemini-3.8-flash"             # Current recommended Flash model (empty falls back to DEFAULT_GEMINI_MODEL)
+router_model = "gemini-3.5-flash-lite" # Light model for routing, small talk, & quick tool calls
+strong_model = "gemini-3.8-flash"      # Stronger model for planning, research, & comparisons
+cache_ttl_sec = 120                    # Short-TTL cache (seconds) for identical read-only queries
 timeout_sec = 20
 daily_request_cap = 200
 max_output_tokens = 2048
@@ -40,7 +43,7 @@ place_search_enabled = false         # Off by default
 [voice]
 enabled = true
 wake_word_enabled = true
-wake_phrases = ["ora", "hey ora", "aura", "hey aura", "hey aide", "hey aid"]
+wake_phrases = ["jarvis", "hey jarvis", "okay jarvis", "wake up jarvis"]
 wake_sensitivity = 0.68              # 0.30 (strict) .. 0.95 (sensitive)
 ptt_hotkey = "ctrl+f1"               # Global Windows hotkey for Push-to-Talk everywhere
 listen_timeout_sec = 5.0             # Auto-close listening after inactivity & play close sound

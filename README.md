@@ -1,6 +1,6 @@
-# AIDE / ORA — Local-First Personal Desktop Assistant (Windows)
+# AIDE / Jarvis — Local-First Personal Desktop Assistant (Windows)
 
-**AIDE** (configured with the **ORA** persona) is a local-first, security-hardened personal desktop assistant for Windows (`pywebview` + Python 3.12). It combines deterministic offline desktop control, a low-latency local voice pipeline (Vosk wake word + `faster-whisper` STT + Kokoro/Piper neural TTS + continuous **Live Mode**), a 30 fps Canvas 2D neural brain UI, and an optional opt-in **Cloud Brain v1** tier (Gemini) with structured **Results** blocks, inline SVG charts, and safe local document saving.
+**Jarvis** (built on the `aide` Python package) is a local-first, security-hardened personal desktop assistant for Windows (`pywebview` + Python 3.12). Its display name and wake phrases are driven from a single source of truth (`name = "Jarvis"` in [config.toml](config.toml)). It combines deterministic offline desktop control, a low-latency local voice pipeline (Vosk wake word + `faster-whisper` STT + Kokoro/Piper neural TTS + continuous **Live Mode**), a 30 fps Canvas 2D neural brain UI, and an optional opt-in **Cloud Brain v1** tier (Gemini) with structured **Results** blocks, inline SVG charts, and safe local document saving.
 
 > **For deep architectural study:** see [ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and the audit reports in [`_audit/`](_audit/).
 
@@ -11,9 +11,9 @@
 - **Hybrid 3-Tier Brain (`aide/brain.py`)**:
   - **Tier 0 (Offline Deterministic):** Fast regex + fuzzy NLU (`aide/services/nlu.py`), pronoun/context resolution (`ContextMemory`), compound task chains, math (`MathSkill`), Start Menu app launch/close, safe file browsing/saving/renaming, alarms/timers, calendar, and local music.
   - **Tier 1 (Local Instant & Optional Local LLM):** Instant composed British-English responses via `CommsEngine` (`aide/services/comms.py`), plus optional local Ollama chat (`llama3.2:3b`, off by default).
-  - **Tier 2 (Opt-In Cloud Brain v1 — off by default):** Non-blocking async Gemini worker (`CloudBrainCoordinator`) with ORA persona (`aide/services/persona.py`), strict JSON schema validation & single-retry repair (`cloud_schema.py`), daily SQLite quota cap, and optional read-only public live data lookups (`live_data.py`).
-- **Offline Voice Pipeline & Jarvis Live Mode (`aide/services/voice_engine.py`, `aide/services/tts_engine.py`)**:
-  - **Wake Word:** Continuous offline Vosk grammar (`"ora"`, `"hey ora"`, `"aura"`, `"hey aura"`, `"hey aide"`, `"hey aid"`) with pre-roll audio capture and TTS speaker echo suppression.
+  - **Tier 2 (Opt-In Cloud Brain v1 — off by default):** Non-blocking async Gemini worker (`CloudBrainCoordinator`) with configurable assistant persona (`aide/services/persona.py`, reading `name` from `config.toml`), strict JSON schema validation & single-retry repair (`cloud_schema.py`), daily SQLite quota cap, and optional read-only public live data lookups (`live_data.py`).
+- **Offline Voice Pipeline & Live Mode (`aide/services/voice_engine.py`, `aide/services/tts_engine.py`)**:
+  - **Wake Word:** Continuous offline Vosk grammar (`"jarvis"`, `"hey jarvis"`, `"okay jarvis"`, `"wake up jarvis"` in `config.toml`) with pre-roll audio capture and TTS speaker echo suppression.
   - **Speech-to-Text:** `faster-whisper` (`small` default, `stt_device = "auto"` with GTX 1650 CUDA `int8_float16` -> CPU `int8` fallback, `HF_HUB_OFFLINE=1`).
   - **Text-to-Speech:** Kokoro-82M ONNX (`kokoro:bm_george`) with pre-cached canonical acknowledgements + pipelined Piper TTS + `pyttsx3` fallback.
   - **Push-to-Talk & Live Mode:** Global `ctrl+f1` PTT hotkey plus continuous turn-by-turn **Live Mode** (`live_mode_enabled`) with calm mid-sentence pause tolerance.
@@ -68,7 +68,7 @@
    - Toggle **Local Ollama Chat** in AIDE **Settings** (off by default to conserve RAM).
 5. **Optional Cloud Brain v1 (Gemini Free Tier — off by default)**:
    - Sign in to Google AI Studio and create a Gemini API key.
-   - Set `GEMINI_API_KEY` in `.env` (or open AIDE **Settings -> Gemini Cloud API Key**, paste your key, and click **Save**). Default model: `gemini-3.5-flash-lite`.
+   - Set `GEMINI_API_KEY` in `.env` (or open AIDE **Settings -> Gemini Cloud API Key**, paste your key, and click **Save**). Default model: `gemini-3.8-flash`.
    - Toggling Cloud Brain ON clears **Offline Mode Kill Switch**; both can be toggled back anytime from **Settings** or **Security**.
    - **Privacy notice:** Google AI Studio's free tier may log submitted prompts/outputs. Never share personal, confidential, credential, or private file contents with Cloud Brain. AIDE keeps local apps/files/actions on Tier 0 and sends only the current utterance plus short Cloud-only history turns over port `443` while in-flight.
 
@@ -99,7 +99,8 @@ cd "<path-to-AIDE>"
 ---
 
 ## Configuration, Security & Tests
-- Defaults live in [config.toml](config.toml); personal paths live in `config.yaml` (see [config.example.yaml](config.example.yaml)); secrets/API keys live in `.env` (see [.env.example](.env.example)); UI toggles persist in `data/settings.json`; audit logs, alarms, timers, and calendar events live in `data/aide.db`.
+- **Configuration Precedence:** `data/settings.json` > `config.toml` (+ `config.yaml` local paths) > built-in `DEFAULTS` (see [aide/config.py](aide/config.py); visible read-only under **Settings -> Active Configuration**).
+- Defaults live in [config.toml](config.toml) (`cloud.model = "gemini-3.8-flash"`, empty falls back to `DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"`); personal paths live in `config.yaml` (see [config.example.yaml](config.example.yaml)); secrets/API keys live in `.env` (see [.env.example](.env.example)); UI toggles persist in `data/settings.json`; audit logs, alarms, timers, and calendar events live in `data/aide.db`.
 - Full security design and threat model: [SECURITY.md](SECURITY.md).
 - Full module-by-module architecture guide: [ARCHITECTURE.md](ARCHITECTURE.md).
 

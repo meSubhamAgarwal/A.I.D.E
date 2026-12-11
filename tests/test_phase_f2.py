@@ -159,7 +159,7 @@ def test_clarifying_questions_flow(nlu_brain) -> None:
     "phrase,expected_actions,expected_target",
     [
         ("opens spotify", ["open"], ""),
-        ("launching calculator ora", ["open"], "calculator"),
+        ("launching calculator jarvis", ["open"], "calculator"),
         ("starts up notepad", ["open"], "notepad"),
         ("pop open calculator", ["open"], "calculator"),
         ("closes spotify", ["close"], ""),
@@ -192,7 +192,7 @@ def test_nlu_inflected_verbs_and_expanded_vocab(
 
 def test_brain_handles_inflected_open_and_music(nlu_brain) -> None:
     brain, _, launched_apps, _, music_cmds = nlu_brain
-    r_open = brain.handle("ORA opens Calculator.")
+    r_open = brain.handle("Jarvis opens Calculator.")
     assert "opening" in r_open.lower()
     assert any("calc" in a.lower() for a in launched_apps)
 

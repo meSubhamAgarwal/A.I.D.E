@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ORA — Local Personal Assistant</title>
+  <title>Assistant — Local Personal Assistant</title>
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -19,7 +19,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <span class="brand-name">ORA</span>
+          <span class="brand-name" id="brand-name-text">Assistant</span>
           <span class="brand-sub">LOCAL CORE</span>
         </div>
       </div>
@@ -73,7 +73,7 @@
           <span id="sidebar-offline-label">Offline Locked</span>
         </div>
         <div class="status-pill subtle" id="sidebar-ram-pill">
-          <span id="sidebar-ram-text">ORA -- MB</span>
+          <span id="sidebar-ram-text">RAM -- MB</span>
         </div>
       </div>
     </aside>
@@ -137,7 +137,7 @@
                 </div>
                 <div class="brain-meta">
                   <span class="chip chip-warn" id="home-cloud-chip">Gemini: Off</span>
-                  <span class="chip" id="wake-status-chip">Wake: "ORA" • Ctrl+F1</span>
+                  <span class="chip" id="wake-status-chip">Wake • Ctrl+F1</span>
                 </div>
               </div>
 
@@ -161,7 +161,7 @@
                   id="cmd-input"
                   type="text"
                   maxlength="500"
-                  placeholder="Ask ORA... e.g. 'open calculator', 'what time is it' (Ctrl+F1 to speak)"
+                  placeholder="Ask a question... e.g. 'open calculator', 'what time is it' (Ctrl+F1 to speak)"
                   autocomplete="off"
                 />
                 <button class="send-btn" id="send-btn">Send</button>
@@ -195,7 +195,7 @@
                 <span class="chip" id="transcript-count">0 turns</span>
               </div>
               <div class="transcript-list" id="transcript-list">
-                <div class="transcript-empty">Say "ORA", press Ctrl+F1, or type a command above.</div>
+                <div class="transcript-empty">Say the wake word, press Ctrl+F1, or type a command above.</div>
               </div>
             </article>
           </div>
@@ -235,7 +235,7 @@
                     <span class="detail-v" id="ram-gb-text">-- / -- GB</span>
                   </div>
                   <div class="detail-row">
-                    <span class="detail-k">ORA Budget</span>
+                    <span class="detail-k" id="ram-budget-label">Memory Budget</span>
                     <span class="detail-v" id="aide-ram-text">-- MB / 600 MB</span>
                   </div>
                 </div>
@@ -530,7 +530,7 @@
             </div>
             <div class="form-stack">
               <label class="field">
-                <span>"ORA" Wake Sensitivity: <strong id="vdiag-sens-label">0.68</strong></span>
+                <span><span id="vdiag-sens-prefix">Wake Sensitivity</span>: <strong id="vdiag-sens-label">0.68</strong></span>
                 <input id="vdiag-sens-slider" type="range" min="0.30" max="0.95" step="0.02" value="0.68" />
               </label>
               <label class="field">
@@ -564,7 +564,7 @@
               </label>
               <label class="field">
                 <span>Test Phrase</span>
-                <input id="vdiag-tts-input" type="text" value="ORA offline voice check. Systems are ready." maxlength="300" />
+                <input id="vdiag-tts-input" type="text" value="Offline voice check. Systems are ready." maxlength="300" />
               </label>
               <div class="page-actions">
                 <button class="send-btn" id="vdiag-tts-btn">Speak Test</button>
@@ -655,7 +655,7 @@
         <div class="settings-grid">
           <article class="card setting-row">
             <div>
-              <h3>Offline Wake Word ("ORA")</h3>
+              <h3 id="set-wake-title">Offline Wake Word</h3>
               <p>Listen locally via Vosk restricted keyword grammar.</p>
             </div>
             <label class="switch">
@@ -678,7 +678,7 @@
           <article class="card setting-row">
             <div>
               <h3>Speak Typed Replies</h3>
-              <p>Also read ORA's replies aloud when you type a command.</p>
+              <p id="set-speak-typed-desc">Also read replies aloud when you type a command.</p>
             </div>
             <label class="switch">
               <input type="checkbox" id="set-speak-typed-toggle" />
@@ -749,7 +749,7 @@
               <button class="btn-secondary" id="set-cloud-key-clear-btn">Clear</button>
             </div>
             <p class="form-msg" id="cloud-ready-status">Status: Checking cloud configuration...</p>
-            <p class="form-msg" id="cloud-settings-msg">Uses gemini-3.5-flash-lite automatically. Saving a key activates Gemini Cloud Brain right away.</p>
+            <p class="form-msg" id="cloud-settings-msg">Uses gemini-3.8-flash automatically. Saving a key activates Gemini Cloud Brain right away.</p>
           </article>
 
           <article class="card setting-row">

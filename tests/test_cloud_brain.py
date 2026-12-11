@@ -25,7 +25,7 @@ def test_cloud_config_defaults_and_provider_construction() -> None:
     cloud = cfg["cloud"]
     assert cloud["enabled"] is False
     assert cloud["provider"] == "gemini"
-    assert cloud["model"] == ""
+    assert cloud["model"] == "gemini-3.8-flash"
     assert cloud["timeout_sec"] == 20
     assert cloud["daily_request_cap"] == 200
     assert cloud["max_output_tokens"] == 2048
@@ -221,7 +221,7 @@ def test_persona_prompt_builder_rules_and_humor_variants() -> None:
     p_light = build_system_prompt(user_title="sir", humor="light")
     p_off = build_system_prompt(user_title="chief", humor="off")
 
-    assert "ORA" in p_dry
+    assert "Jarvis" in p_dry
     assert "'sir'" in p_dry
     assert "'chief'" in p_off
     assert "Jarvis-style" in p_dry
@@ -474,17 +474,17 @@ def test_async_cloud_brain_quota_cancel_timeout_and_privacy(
         assert bridge.brain.handle("who invented calculus") == "Didn't catch that."
         assert len(fake.calls) == 0
 
+        # Read a private local file first in offline mode; subsequent cloud call MUST NOT leak file contents!
+        bridge.cfg["files"]["allowed_roots"] = [str(docs_dir)]
+        bridge.path_guard.set_allowed_roots([docs_dir])
+        file_reply = bridge.brain.handle("read file secret.txt")
+        assert "TOP_SECRET_LOCAL_FILE_CONTENT" in file_reply
+
         # Enable cloud & turn off offline mode & set model & cap=2
         bridge.set_setting("offline_mode", False)
         bridge.set_setting("cloud_enabled", True)
         bridge.set_setting("cloud_model", "gemini-2.5-flash")
         bridge.cfg["cloud"]["daily_request_cap"] = 2
-        bridge.cfg["files"]["allowed_roots"] = [str(docs_dir)]
-        bridge.path_guard.set_allowed_roots([docs_dir])
-
-        # Read a private local file first via Tier 0; subsequent cloud call MUST NOT leak file contents!
-        file_reply = bridge.brain.handle("read file secret.txt")
-        assert "TOP_SECRET_LOCAL_FILE_CONTENT" in file_reply
 
         # 2. Voice-originated async dispatch returns immediately (<250ms) WITHOUT speaking noisy filler
         said_before = len(said)
@@ -789,7 +789,7 @@ def test_cloud_connection_voice_command_and_default_model_fallback(
     try:
         # 1. Default model in settings payload defaults cleanly without typing model name
         s0 = bridge.poll_live_state()["settings"]
-        assert s0["cloud_model"] == "gemini-3.5-flash-lite"
+        assert s0["cloud_model"] == config.DEFAULT_GEMINI_MODEL
         assert s0["cloud_connected"] is False
 
         # 2. Disabled / Offline / No-key honest replies via assistant command
@@ -836,7 +836,7 @@ def test_voice_engine_suppresses_tts_speaker_echo(tmp_path: Any) -> None:
 
     # Exact & combined speaker echoes must be suppressed
     ve._dispatch_transcript("On it, boss.")
-    ve._dispatch_transcript("Hi ORA. On it, boss. Right on schedule, boss. Shall we crack on with something productive?")
+    ve._dispatch_transcript("Hi Jarvis. On it, boss. Right on schedule, boss. Shall we crack on with something productive?")
     ve._dispatch_transcript("Your local calendar has no upcoming events.")
     assert received == []
 
@@ -881,7 +881,7 @@ def test_tier0_avoids_time_travel_go_ahead_and_song_question_hijacks(tmp_path: A
         # 3. Greeting after a tool call does NOT inherit stale last_executed_tool
         brain.handle("skip forward")
         assert brain.last_route == "music_control"
-        brain.handle("ORA.")
+        brain.handle("Jarvis.")
         assert brain.last_route != "music_control"
 
         # 4. "Check the net and tell me who is the trending song right now." must NOT hijack into open_app
@@ -1054,7 +1054,8 @@ def test_vacation_planning_save_to_desktop_shutup_and_transient_retry(
             assert snap["cloud_result"] is not None
             assert len(snap["cloud_result"]["blocks"]) == 2
 
-            # 3. Voice/text command "save all that in a document and store it on desktop" writes smart-named file to Desktop
+            # 3. Offline fallback: "save all that in a document..." & rename run locally when cloud is offline
+            bridge.cfg["security"]["offline_mode"] = True
             save_msg = bridge.brain.handle("save all that in a document and store it on desktop")
             assert save_msg.lower().startswith("saved ")
             assert "desktop" in save_msg.lower()
@@ -1073,6 +1074,7 @@ def test_vacation_planning_save_to_desktop_shutup_and_transient_retry(
             assert "switzerland_plan.txt" in ren_msg.lower()
             assert (desktop / "Switzerland_Plan.txt").exists()
             assert not (desktop / "5-Day_Zurich_Family_Itinerary.txt").exists()
+            bridge.cfg["security"]["offline_mode"] = False
 
             # 4. UI "Save to Desktop" bridge button creates a second non-colliding file cleanly
             ui_res = bridge.save_cloud_result("Desktop", "Zurich Family Trip", ".txt")
@@ -1119,6 +1121,723 @@ def test_vacation_planning_save_to_desktop_shutup_and_transient_retry(
         finally:
             bridge.shutdown()
             bridge.network_guard.uninstall()
+
+
+def test_stage_a_error_categories_runtime_audit_and_status(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import io
+    import json
+    import time
+    import urllib.error
+    import keyring as kr
+    from aide.app import AideBridge
+    from aide.security.network_guard import NetworkBlockedError
+    from aide.services.cloud_brain import CloudBrainCoordinator, classify_cloud_error
+    from aide.services.cloud_llm import (
+        CloudAuthError,
+        CloudConfigError,
+        CloudInvalidJsonError,
+        CloudModelError,
+        CloudProvider,
+        CloudRateLimitError,
+        CloudTimeoutError,
+        GeminiProvider,
+    )
+
+    secret = "test-stage-a-secret-key-999"
+    kr_store: dict[tuple[str, str], str] = {("AIDE", "gemini_api_key"): secret}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    runtime_log = tmp_path / "runtime.log"
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", runtime_log)
+
+    # 1. Direct classify_cloud_error coverage across all categories
+    assert classify_cloud_error(CloudTimeoutError("t"))[0] == "timeout"
+    assert classify_cloud_error(CloudRateLimitError("r"))[0] == "quota_cap"
+    assert classify_cloud_error(CloudAuthError("a"))[0] == "auth"
+    assert classify_cloud_error(CloudConfigError("Missing cloud API key."))[0] == "auth"
+    assert classify_cloud_error(NetworkBlockedError("blocked"))[0] == "network_blocked"
+    assert classify_cloud_error(CloudModelError("bad model"), model_name="bad-m")[0] == "bad_model"
+    assert classify_cloud_error(CloudInvalidJsonError("bad json"))[0] == "invalid_response"
+
+    # 2. GeminiProvider raises CloudModelError on HTTP 404 or bad model syntax
+    def fake_404(_req, timeout=12):
+        raise urllib.error.HTTPError(
+            "https://generativelanguage.googleapis.com/v1beta/models/bogus:generateContent",
+            404,
+            "Not Found",
+            {},
+            io.BytesIO(b'{"error": {"message": "models/bogus is not found"}}'),
+        )
+
+    with pytest.raises(CloudModelError):
+        GeminiProvider(model="bogus-model", api_key=secret, urlopen_fn=fake_404).generate(
+            "sys", [{"role": "user", "text": "hi"}]
+        )
+    with pytest.raises(CloudModelError):
+        GeminiProvider(model="bad model with spaces", api_key=secret).generate(
+            "sys", [{"role": "user", "text": "hi"}]
+        )
+
+    # 3. End-to-end CloudBrainCoordinator errors log category to audit + runtime.log with zero secret leakage
+    class ScriptedProvider(CloudProvider):
+        name = "gemini"
+        host = GEMINI_HOST
+
+        def __init__(self, outcome: Any) -> None:
+            self._outcome = outcome
+            self.last_io_bytes = (32, 16)
+
+        def generate(self, system: str, messages: list[dict[str, str]], schema: dict[str, Any] | None = None):
+            if isinstance(self._outcome, BaseException):
+                raise self._outcome
+            return self._outcome
+
+    bridge = AideBridge()
+    try:
+        bridge.set_setting("offline_mode", False)
+        bridge.set_setting("cloud_enabled", True)
+
+        scenarios: list[tuple[str, BaseException, str]] = [
+            ("timeout", CloudTimeoutError(f"timed out with {secret}"), "timed out"),
+            ("quota_cap", CloudRateLimitError("HTTP 429"), "rate limit"),
+            ("auth", CloudAuthError(f"HTTP 403 {secret}"), "rejected"),
+            ("network_blocked", NetworkBlockedError("Offline Mode blocked"), "networkguard"),
+            ("bad_model", CloudModelError("HTTP 404 model not found"), "model"),
+            ("invalid_response", CloudInvalidJsonError("HTTP body not JSON", raw_text="", request_bytes=12, response_bytes=8), "invalid response"),
+        ]
+        for expected_cat, exc, expected_phrase in scenarios:
+            bridge.cloud_brain._provider_factory = lambda _c, _k, e=exc: ScriptedProvider(e)  # noqa: SLF001
+            bridge.send_command(f"explain topic {expected_cat} in detail")
+            assert bridge.brain.last_route == "cloud_pending"
+            deadline = time.time() + 2.0
+            while time.time() < deadline and bridge.cloud_brain.is_pending():
+                time.sleep(0.02)
+            st = bridge.poll_live_state()["settings"]
+            assert st["cloud_status_state"] == "error"
+            assert st["cloud_last_error"]["category"] == expected_cat
+            assert expected_phrase in st["cloud_last_error"]["message"].lower()
+
+        # Verify daily quota cap sets quota_cap error state and short honest reply
+        bridge.cfg["cloud"]["daily_request_cap"] = 1
+        bridge.set_setting("cloud_humor", "dry")
+        # Force daily_request_cap via config dict directly since used >= 1
+        bridge.cfg["cloud"]["daily_request_cap"] = 0
+        cap_reply = bridge.brain.handle("explain relativity")
+        assert "daily request limit reached" in cap_reply.lower()
+        assert bridge.poll_live_state()["settings"]["cloud_status_state"] == "quota_reached"
+
+        # Verify runtime.log and audit_events recorded every category and zero secrets
+        rt_txt = runtime_log.read_text(encoding="utf-8")
+        assert secret not in rt_txt
+        for cat in ("timeout", "quota_cap", "auth", "network_blocked", "bad_model", "invalid_response"):
+            assert f"category={cat}" in rt_txt
+        aud_dump = json.dumps(bridge.audit.recent(50))
+        assert secret not in aud_dump
+        for cat in ("timeout", "quota_cap", "auth", "network_blocked", "bad_model", "invalid_response"):
+            assert f"category={cat}" in aud_dump
+
+        # Verify subsequent success clears error state
+        bridge.cfg["cloud"]["daily_request_cap"] = 200
+        bridge.cloud_brain._provider_factory = lambda _c, _k: ScriptedProvider(  # noqa: SLF001
+            {"spoken": "All clear, sir.", "blocks": []}
+        )
+        bridge.send_command("say hello")
+        deadline2 = time.time() + 2.0
+        while time.time() < deadline2 and bridge.cloud_brain.is_pending():
+            time.sleep(0.02)
+        st_ok = bridge.poll_live_state()["settings"]
+        assert st_ok["cloud_last_error"] is None
+        assert st_ok["cloud_status_state"] == "connected"
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
+def test_stage_a_config_precedence_effective_view_and_cloud_status_states(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import keyring as kr
+    from aide.app import AideBridge
+
+    kr_store: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+    settings_file = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_PATH", settings_file)
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", tmp_path / "runtime.log")
+
+    # 1. Explicit precedence: settings.json > config.toml > defaults
+    cfg_base, src_base = config.load_with_sources()
+    eff_model, model_src = config.resolve_cloud_model(cfg_base, src_base)
+    assert eff_model == "gemini-3.8-flash"
+    assert model_src == "config.toml"
+    assert src_base["name"] == "config.toml"
+    # Blank model falls back to DEFAULT_GEMINI_MODEL
+    blank_cfg = {"cloud": {"provider": "gemini", "model": ""}}
+    blank_model, blank_src = config.resolve_cloud_model(blank_cfg)
+    assert blank_model == config.DEFAULT_GEMINI_MODEL == "gemini-3.8-flash"
+    assert blank_src == "default"
+
+    # Blank model="" in settings.json must not erase config.toml's model
+    config.save_override("cloud", "model", "")
+    cfg_blank_ovr, src_blank_ovr = config.load_with_sources()
+    assert config.resolve_cloud_model(cfg_blank_ovr, src_blank_ovr) == ("gemini-3.8-flash", "config.toml")
+
+    # Write override in settings.json -> wins over config.toml and default
+    config.save_override("cloud", "model", "gemini-3.6-flash")
+    config.save_override("cloud", "enabled", True)
+    cfg_ovr, src_ovr = config.load_with_sources()
+    eff_model_2, model_src_2 = config.resolve_cloud_model(cfg_ovr, src_ovr)
+    assert eff_model_2 == "gemini-3.6-flash"
+    assert model_src_2 == "settings.json"
+    assert src_ovr["cloud.enabled"] == "settings.json"
+
+    # Reset settings.json for clean Bridge state transitions
+    settings_file.unlink()
+    bridge = AideBridge()
+    try:
+        eff = bridge.get_effective_config()
+        assert eff["precedence"] == "settings.json > config.toml > defaults"
+        by_key = {row["key"]: row for row in eff["items"]}
+        assert by_key["cloud.model"]["value"] == "gemini-3.8-flash"
+        assert by_key["cloud.model"]["source"] == "config.toml"
+        assert by_key["name"]["source"] == "config.toml"
+
+        # Startup probe skipped cleanly when disabled
+        p_skip = bridge.run_startup_cloud_probe(async_run=False)
+        assert p_skip is not None
+        assert p_skip["status"] == "skipped"
+        assert p_skip["error_category"] == "disabled"
+        assert p_skip["model"] == "gemini-3.8-flash"
+
+        # Status indicator transitions: disabled -> offline_mode -> key_missing -> connected -> quota_low -> quota_reached
+        assert bridge.poll_live_state()["settings"]["cloud_status_state"] == "disabled"
+
+        bridge.set_setting("cloud_enabled", True)
+        assert bridge.poll_live_state()["settings"]["cloud_status_state"] == "offline_mode"
+
+        bridge.set_setting("offline_mode", False)
+        assert bridge.poll_live_state()["settings"]["cloud_status_state"] == "key_missing"
+
+        bridge.set_cloud_key("test-stage-a-key-123")
+        st_conn = bridge.poll_live_state()["settings"]
+        assert st_conn["cloud_status_state"] == "connected"
+        assert st_conn["cloud_daily_used"] == 0
+        assert st_conn["cloud_daily_cap"] == 200
+
+        # Startup probe ok + error categories
+        bridge.cloud_brain._provider_factory = lambda _c, _k: type(  # noqa: SLF001
+            "ProbeOk", (), {"last_io_bytes": (16, 20), "generate": lambda self, s, m, sc=None: {"spoken": "OK", "blocks": []}}
+        )()
+        p_ok = bridge.run_startup_cloud_probe(async_run=False)
+        assert p_ok is not None
+        assert p_ok["status"] == "ok"
+        assert p_ok["error_category"] is None
+        assert p_ok["model"] == "gemini-3.8-flash"
+
+        from aide.services.cloud_llm import CloudModelError
+        bridge.cloud_brain._provider_factory = lambda _c, _k: type(  # noqa: SLF001
+            "ProbeBad", (), {"last_io_bytes": (16, 0), "generate": lambda self, s, m, sc=None: (_ for _ in ()).throw(CloudModelError("bad"))}
+        )()
+        p_err = bridge.run_startup_cloud_probe(async_run=False)
+        assert p_err is not None
+        assert p_err["status"] == "error"
+        assert p_err["error_category"] == "bad_model"
+        bridge.cloud_brain.clear_last_error()
+
+        # Override model via settings.json and verify effective view reflects source=settings.json
+        bridge.set_setting("cloud_model", "gemini-3.6-flash")
+        eff2 = bridge.get_effective_config()
+        by_key2 = {row["key"]: row for row in eff2["items"]}
+        assert by_key2["cloud.model"]["value"] == "gemini-3.6-flash"
+        assert by_key2["cloud.model"]["source"] == "settings.json"
+
+        # Quota low when remaining <= max(5, 10% of cap)
+        bridge.cfg["cloud"]["daily_request_cap"] = 10
+        for _ in range(6):
+            bridge.audit.try_consume_cloud_quota(10)
+        st_low = bridge.poll_live_state()["settings"]
+        assert st_low["cloud_daily_used"] == 6
+        assert st_low["cloud_status_state"] == "quota_low"
+
+        # Quota reached when used == cap
+        for _ in range(4):
+            bridge.audit.try_consume_cloud_quota(10)
+        st_full = bridge.poll_live_state()["settings"]
+        assert st_full["cloud_daily_used"] == 10
+        assert st_full["cloud_status_state"] == "quota_reached"
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
+def test_stage_b_tool_declarations_and_gemini_tool_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import json
+    from aide.brain import Brain
+    from aide.security.audit import AuditLogger
+    from aide.security.network_guard import NetworkGuard
+    from aide.security.path_safety import PathGuard
+    from aide.services.app_index import AppIndex
+    from aide.services.cloud_llm import GEMINI_HOST, GeminiProvider
+    from aide.services.system_actions import SystemActions
+
+    cfg = config.load()
+    audit = AuditLogger(tmp_path / "audit.db")
+    guard = PathGuard([tmp_path], audit=audit)
+    net = NetworkGuard(audit=audit, offline_mode=False, cloud_enabled=True, cloud_host=GEMINI_HOST)
+    net.install()
+    brain = Brain(cfg, SystemActions(AppIndex(cfg, audit), guard, audit), audit)
+    try:
+        decls = brain.registry.to_gemini_declarations()
+        decl_names = {d["name"] for d in decls}
+        assert decl_names == set(brain.registry.list_names())
+        assert "save_document" in decl_names
+        assert "rename_file" in decl_names
+        for d in decls:
+            assert d["parameters"]["type"] == "object"
+            assert isinstance(d["parameters"]["properties"], dict)
+
+        # 1. Multi-step functionCall -> functionResponse -> final JSON via NetworkGuard
+        seen_bodies: list[dict[str, Any]] = []
+        step = {"i": 0}
+
+        class FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> "FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                pass
+
+        def fake_urlopen(req: Any, timeout: float = 10.0) -> FakeResp:
+            seen_bodies.append(json.loads(req.data.decode("utf-8")))
+            idx = step["i"]
+            step["i"] += 1
+            if idx == 0:
+                payload = {
+                    "candidates": [
+                        {"content": {"parts": [{"functionCall": {"name": "calculate", "args": {"expression": "15 * 4"}}}]}}
+                    ]
+                }
+            elif idx == 1:
+                payload = {
+                    "candidates": [
+                        {"content": {"parts": [{"functionCall": {"name": "get_datetime", "args": {}}}]}}
+                    ]
+                }
+            else:
+                payload = {
+                    "candidates": [
+                        {"content": {"parts": [{"text": json.dumps({"spoken": "15 times 4 is 60, sir.", "blocks": []})}]}}
+                    ]
+                }
+            return FakeResp(json.dumps(payload).encode("utf-8"))
+
+        prov = GeminiProvider(
+            model="gemini-3.5-flash-lite",
+            api_key="test-tool-key",
+            request_scope=net.cloud_request_scope,
+            urlopen_fn=fake_urlopen,
+        )
+        out = prov.generate_with_tools(
+            "sys",
+            [{"role": "user", "text": "what is 15 * 4 and what time is it?"}],
+            tools=decls,
+            tool_executor=lambda n, a: (
+                lambda r: {"ok": r.ok, "output": r.output, "needs_confirm": r.needs_confirm}
+            )(brain.registry.execute(n, a)),
+            max_iterations=4,
+        )
+        assert len(seen_bodies) == 3
+        assert seen_bodies[0]["tools"][0]["functionDeclarations"]
+        assert seen_bodies[1]["contents"][-1]["parts"][0]["functionResponse"]["name"] == "calculate"
+        assert "60" in seen_bodies[1]["contents"][-1]["parts"][0]["functionResponse"]["response"]["output"]
+        assert "60" in out["spoken"]
+
+        # 2. 4-iteration loop cap stops stubborn endless functionCall cleanly
+        loop_count = {"n": 0}
+
+        def endless_urlopen(req: Any, timeout: float = 10.0) -> FakeResp:
+            loop_count["n"] += 1
+            payload = {
+                "candidates": [
+                    {"content": {"parts": [{"functionCall": {"name": "get_datetime", "args": {}}}]}}
+                ]
+            }
+            return FakeResp(json.dumps(payload).encode("utf-8"))
+
+        prov2 = GeminiProvider(
+            model="gemini-3.5-flash-lite",
+            api_key="test-tool-key",
+            request_scope=net.cloud_request_scope,
+            urlopen_fn=endless_urlopen,
+        )
+        capped = prov2.generate_with_tools(
+            "sys",
+            [{"role": "user", "text": "loop"}],
+            tools=decls,
+            tool_executor=lambda n, a: {"ok": True, "output": "Today is Friday.", "needs_confirm": False},
+            max_iterations=4,
+        )
+        assert loop_count["n"] == 4
+        assert "Friday" in capped["spoken"]
+    finally:
+        net.uninstall()
+        audit.close()
+
+
+def test_stage_b_risky_tool_confirmation_and_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import pathlib
+    import tempfile
+    import time as _time
+    import keyring as kr
+    from aide.app import AideBridge
+
+    with tempfile.TemporaryDirectory(dir=pathlib.Path.home(), prefix="aide_stageb_confirm_") as td:
+        safe_dir = pathlib.Path(td)
+        desktop = safe_dir / "Desktop"
+        desktop.mkdir()
+        src_file = desktop / "Old_Notes.txt"
+        src_file.write_text("Meeting summary", encoding="utf-8")
+
+        kr_store: dict[tuple[str, str], str] = {("AIDE", "gemini_api_key"): "test-stage-b-key"}
+        monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+        monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+        monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+        monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+        monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+        monkeypatch.setattr(config, "RUNTIME_LOG_PATH", tmp_path / "runtime.log")
+
+        base_cfg = config.load()
+        base_cfg["files"]["allowed_roots"] = [str(desktop)]
+        base_cfg["files"]["default_save_folder"] = "Desktop"
+        base_cfg["security"]["offline_mode"] = False
+        base_cfg["cloud"]["enabled"] = True
+        base_cfg["cloud"]["live_web_enabled"] = False
+        monkeypatch.setattr(config, "load", lambda: base_cfg)
+
+        class ToolFakeProvider:
+            name = "gemini"
+            host = "generativelanguage.googleapis.com"
+            last_io_bytes = (80, 120)
+
+            def __init__(self, tool_name: str, tool_args: dict[str, Any]) -> None:
+                self._tname = tool_name
+                self._targs = tool_args
+
+            def generate(self, system: str, messages: list[dict[str, str]], schema: Any = None) -> dict[str, Any]:
+                return {"spoken": "Unexpected fallback", "blocks": []}
+
+            def generate_with_tools(self, system, messages, *, tools=None, tool_executor=None, schema=None, max_iterations=4):
+                assert tool_executor is not None
+                res = tool_executor(self._tname, self._targs)
+                return {
+                    "spoken": res["output"],
+                    "blocks": [],
+                }
+
+        bridge = AideBridge()
+        try:
+            # 1. PathGuard blocks out-of-root read even when triggered via Cloud tool executor
+            blocked = bridge._execute_cloud_tool("read_file", {"file_name": r"C:\Windows\System32\drivers\etc\hosts"})  # noqa: SLF001
+            assert blocked["ok"] is False
+            assert "blocked" in blocked["output"].lower() or "outside" in blocked["output"].lower()
+
+            # 2. Risky rename_file via LLM asks confirmation first and does NOT execute prematurely
+            bridge.cloud_brain._provider_factory = lambda _c, _k: ToolFakeProvider(  # noqa: SLF001
+                "rename_file",
+                {"source": str(src_file), "new_name": "Project Plan", "folder": "Desktop"},
+            )
+            bridge.send_command("rename old notes to project plan")
+            for _ in range(60):
+                if not bridge.cloud_brain.is_pending():
+                    break
+                _time.sleep(0.02)
+
+            assert src_file.exists()
+            assert not (desktop / "Project_Plan.txt").exists()
+            pending = bridge.poll_live_state()["pending_confirm"]
+            assert pending is not None
+            assert pending["kind"] == "cloud_tool"
+            assert "rename_file" in pending["message"]
+
+            # Deny first -> file remains untouched
+            bridge.resolve_confirmation(pending["id"], False)
+            assert src_file.exists()
+            assert not (desktop / "Project_Plan.txt").exists()
+
+            # Request again & approve -> rename executes cleanly via PathGuard
+            bridge.send_command("rename old notes to project plan again")
+            for _ in range(60):
+                if not bridge.cloud_brain.is_pending():
+                    break
+                _time.sleep(0.02)
+            pending2 = bridge.poll_live_state()["pending_confirm"]
+            assert pending2 is not None
+            bridge.resolve_confirmation(pending2["id"], True)
+            assert not src_file.exists()
+            assert (desktop / "Project_Plan.txt").exists()
+        finally:
+            bridge.shutdown()
+            bridge.network_guard.uninstall()
+
+
+def test_stage_b_shrunk_tier0_small_talk_and_offline_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import keyring as kr
+    from aide.app import AideBridge
+    from aide.services.app_index import IndexedApp
+
+    kr_store: dict[tuple[str, str], str] = {("AIDE", "gemini_api_key"): "test-tier0-key"}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", tmp_path / "runtime.log")
+
+    bridge = AideBridge()
+    try:
+        bridge.set_setting("offline_mode", False)
+        bridge.set_setting("cloud_enabled", True)
+        bridge.set_setting("cloud_live_web", False)
+
+        # Ensure high-confidence open_app works cleanly with deterministic app index candidate
+        calc_app = IndexedApp(
+            app_id="calc",
+            name="Calculator",
+            launch_kind="exe",
+            launch_path="calc.exe",
+            target_path="calc.exe",
+            aliases=["calc"],
+        )
+        monkeypatch.setattr(
+            bridge.app_index,
+            "search_candidates",
+            lambda q, limit=3: [(calc_app, 100.0)] if "calc" in q.lower() else [(calc_app, 62.0)],
+        )
+        monkeypatch.setattr(bridge.actions, "open_app", lambda n: f"Opening {n}.")
+
+        class RecordingSmallTalkProvider:
+            name = "gemini"
+            host = "generativelanguage.googleapis.com"
+            last_io_bytes = (40, 60)
+
+            def __init__(self) -> None:
+                self.queries: list[str] = []
+
+            def generate(self, system: str, messages: list[dict[str, str]], schema: Any = None) -> dict[str, Any]:
+                self.queries.append(messages[-1]["text"])
+                return {"spoken": "Happy to help, sir.", "blocks": []}
+
+        rec = RecordingSmallTalkProvider()
+        bridge.cloud_brain._provider_factory = lambda _c, _k: rec  # noqa: SLF001
+
+        # Exact Tier 0 fast paths execute synchronously without calling Cloud
+        assert "opening calculator" in bridge.brain.handle("open Calculator").lower()
+        assert bridge.brain.last_route == "open_app"
+        assert "it's " in bridge.brain.handle("what time is it").lower()
+        assert bridge.brain.last_route == "get_datetime"
+        assert "paused" in bridge.brain.handle("pause the music").lower()
+        assert bridge.brain.last_route == "music_control"
+        assert "volume" in bridge.brain.handle("turn volume up").lower()
+        assert "timer" in bridge.brain.handle("set a 5 minute timer").lower()
+        assert "alarm" in bridge.brain.handle("set an alarm for 7 am").lower()
+
+        # Non-fast-path utterances go to the agent when cloud is eligible:
+        # vague timer/alarm without numbers, low-confidence open_app, file listing, and small talk!
+        for phrase in (
+            "set a timer",
+            "set an alarm",
+            "open unknown xyz tool",
+            "list files in documents",
+            "thanks",
+            "okay",
+            "good morning",
+        ):
+            bridge.brain.handle(phrase)
+            assert bridge.brain.last_route == "cloud_pending", f"{phrase!r} did not route to Cloud agent"
+
+        # Offline fallback: when cloud is turned off, small talk uses templates and full NLU returns
+        bridge.set_setting("cloud_enabled", False)
+        r_thanks = bridge.brain.handle("thanks")
+        assert bridge.brain.last_route != "cloud_pending"
+        assert "sir" in r_thanks.lower()
+        r_morn = bridge.brain.handle("good morning")
+        assert "good morning" in r_morn.lower()
+        r_timer_ask = bridge.brain.handle("set a timer")
+        assert "how long" in r_timer_ask.lower()
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
+def test_stage_b_next_collision_regression(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import keyring as kr
+    from aide.app import AideBridge
+
+    kr_store: dict[tuple[str, str], str] = {("AIDE", "gemini_api_key"): "test-next-key"}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", tmp_path / "runtime.log")
+
+    bridge = AideBridge()
+    try:
+        bridge.set_setting("offline_mode", False)
+        bridge.set_setting("cloud_enabled", True)
+        bridge.set_setting("cloud_live_web", False)
+        bridge.cloud_brain._provider_factory = lambda _c, _k: type(  # noqa: SLF001
+            "TripProv", (), {"last_io_bytes": (50, 90), "generate": lambda self, s, m, sc=None: {"spoken": "5-day Bangladesh trip drafted.", "blocks": []}}
+        )()
+
+        # 1. Regression: "plan a four to five day trip to Bangladesh next week" must reach agent, NOT trigger music (idle OR active!)
+        bridge.report_music_state("Nothing playing", "", False)
+        bridge.brain.handle("plan a four to five day trip to Bangladesh next week")
+        assert bridge.brain.last_route == "cloud_pending"
+
+        bridge.report_music_state("Chill Track", "chill", True)
+        bridge.brain.handle("plan a four to five day trip to Bangladesh next week")
+        assert bridge.brain.last_route == "cloud_pending"
+        assert bridge.brain.last_route != "music_control"
+
+        # 2. Long (>3 words) "please skip to the next track now" does NOT fire music next even when active
+        bridge.brain.handle("please skip to the next track now")
+        assert bridge.brain.last_route == "cloud_pending"
+
+        # 3. Short <=3 words "next" / "next song" fires ONLY when music is active
+        bridge.report_music_state("Nothing playing", "", False)
+        bridge.brain._music_active_local = False  # noqa: SLF001
+        bridge.brain.handle("next song")
+        assert bridge.brain.last_route == "cloud_pending"
+
+        bridge.report_music_state("Chill Track", "chill", True)
+        r_skip = bridge.brain.handle("next song")
+        assert bridge.brain.last_route == "music_control"
+        assert "skipped" in r_skip.lower()
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
+def test_stage_b_persona_rule7_and_cost_controls(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import time as _time
+    import keyring as kr
+    from aide.app import AideBridge
+    from aide.services.cloud_brain import classify_query_tier
+    from aide.services.persona import build_system_prompt
+
+    # 1. Persona rule 7 produces draft immediately with reasonable assumptions
+    prompt = build_system_prompt(assistant_name="Jarvis", user_title="sir", humor="dry")
+    assert "reasonable assumptions" in prompt.lower()
+    assert "draft plan immediately" in prompt.lower()
+    assert "at most one" in prompt.lower()
+
+    # 2. Query tier classification: light router vs strong planning/research model
+    assert classify_query_tier("thanks") == "router"
+    assert classify_query_tier("hello Jarvis") == "router"
+    assert classify_query_tier("plan a four to five day trip to Bangladesh next week") == "strong"
+    assert classify_query_tier("compare Python and Rust for CLI tools") == "strong"
+
+    kr_store: dict[tuple[str, str], str] = {("AIDE", "gemini_api_key"): "test-cost-key"}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", tmp_path / "runtime.log")
+
+    bridge = AideBridge()
+    try:
+        bridge.set_setting("offline_mode", False)
+        bridge.set_setting("cloud_enabled", True)
+        bridge.set_setting("cloud_live_web", False)
+
+        models_seen: list[str] = []
+
+        def factory(eff_cfg: dict[str, Any], _key: str) -> Any:
+            mdl = str(eff_cfg.get("cloud", {}).get("model", ""))
+            models_seen.append(mdl)
+            return type(
+                "TierProv",
+                (),
+                {
+                    "last_io_bytes": (40, 80),
+                    "generate": lambda self, s, m, sc=None: {"spoken": f"Answered with {mdl}.", "blocks": []},
+                },
+            )()
+
+        bridge.cloud_brain._provider_factory = factory  # noqa: SLF001
+
+        # Light model used for small talk / simple chat
+        bridge.send_command("thanks")
+        for _ in range(50):
+            if not bridge.cloud_brain.is_pending():
+                break
+            _time.sleep(0.02)
+        assert models_seen[-1] == "gemini-3.5-flash-lite"
+
+        # Strong model used for planning / research
+        bridge.send_command("plan a 3-day trip to Japan")
+        for _ in range(50):
+            if not bridge.cloud_brain.is_pending():
+                break
+            _time.sleep(0.02)
+        assert models_seen[-1] == "gemini-3.8-flash"
+
+        # Cache hit serves identical repeat without calling provider or consuming quota
+        used_before_cache = bridge.audit.get_cloud_daily_count()
+        calls_before_cache = len(models_seen)
+        bridge.send_command("plan a 3-day trip to Japan")
+        assert not bridge.cloud_brain.is_pending()
+        assert len(models_seen) == calls_before_cache
+        assert bridge.audit.get_cloud_daily_count() == used_before_cache
+        assert bridge.poll_live_state()["cloud_result"]["cached"] is True
+
+        # Daily request cap enforces cap AND falls back gracefully to Tier 0 offline NLU when reached
+        bridge.cfg["cloud"]["daily_request_cap"] = used_before_cache
+        # Tier 0 / NLU command ("thanks") still works via offline fallback!
+        fallback_reply = bridge.brain.handle("thanks")
+        assert "sir" in fallback_reply.lower()
+        assert bridge.brain.last_route != "cloud_cap"
+        # Non-NLU cloud query hits daily limit cleanly
+        cap_reply = bridge.brain.handle("explain dark matter")
+        assert "daily request limit reached" in cap_reply.lower()
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
 
 
 

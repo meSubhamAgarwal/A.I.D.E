@@ -219,6 +219,7 @@ class VoiceEngine:
         self._stop_event = threading.Event()
 
         v = cfg.get("voice", {})
+        self._assistant_name = str(cfg.get("name") or "Jarvis").strip() or "Jarvis"
         self._wake_enabled = bool(v.get("wake_word_enabled", True))
         self._tts_enabled = bool(v.get("tts_enabled", True))
         self._speak_typed = bool(v.get("speak_typed_replies", False))
@@ -747,11 +748,11 @@ class VoiceEngine:
         q_depth = self._enqueue_tts((clean_txt, None, None, mode, enq_ts, is_prio))
         self._log("TTS", f"enqueue q_depth={q_depth} words={words}")
 
-    def test_tts(self, text: str = "ORA offline voice check. Systems are ready.") -> dict[str, Any]:
+    def test_tts(self, text: str | None = None) -> dict[str, Any]:
         """Speak text synchronously for the Voice Test page and report latency & any error."""
         done = threading.Event()
         result: dict[str, Any] = {}
-        clean_txt = text.strip()[:400]
+        clean_txt = (str(text or "").strip() or f"{self._assistant_name} offline voice check. Systems are ready.")[:400]
         q_depth = self._enqueue_tts((clean_txt, done, result, False, time.perf_counter(), True))
         self._log("TTS", f"enqueue q_depth={q_depth} words={len(clean_txt.split())}")
         done.wait(timeout=15.0)
@@ -847,7 +848,9 @@ class VoiceEngine:
                     pass
 
     def _wake_phrases(self) -> list[str]:
-        raw = self._cfg.get("voice", {}).get("wake_phrases", ["ora", "hey ora", "aura", "hey aura", "hey aide", "hey aid"])
+        nm = self._assistant_name.strip().lower()
+        default_phrases = [nm, f"hey {nm}", f"okay {nm}", f"wake up {nm}"]
+        raw = self._cfg.get("voice", {}).get("wake_phrases", default_phrases)
         return [str(p).strip().lower() for p in raw if str(p).strip()]
 
     def _check_wake_phrase(self, result_json: str, is_partial: bool = False) -> bool:
@@ -888,17 +891,11 @@ class VoiceEngine:
 
     def _strip_wake_prefix(self, text: str) -> str:
         """Strip a residual leading wake phrase without touching normal commands."""
+        nm = re.escape(self._assistant_name.strip().lower())
         cleaned = re.sub(
-            r"^\s*(?:(?:okay|ok|alright|hey|hi|hello|please)[,\s]+)*(?:ora|aura|aide?|a\.?i\.?d\.?e?\.?)\b[,\s:.-]*|^\s*hey[,\s]+(?:eight|8)[,\s:.-]*",
+            rf"^\s*(?:(?:okay|ok|alright|hey|hi|hello|please|wake\s+up)[,\s]+)*{nm}\b[,\s:.-]*",
             "",
             text.strip(),
-            flags=re.IGNORECASE,
-        ).strip()
-        # Recover if Vosk trigger sliced "...aid" -> "paid" immediately before a command verb
-        cleaned = re.sub(
-            r"^\s*(?:paid|hey\s+paid)[,\s:.-]+(?=(?:open|close|play|pause|stop|mute|set|what|how|turn|lower|raise|check|show|good|wake)\b)",
-            "",
-            cleaned,
             flags=re.IGNORECASE,
         ).strip()
         return cleaned
@@ -1100,12 +1097,12 @@ class VoiceEngine:
         was_cold = self._stt is None
         stt = self._ensure_stt()
         self._last_stt_used = time.time()
-        extra_vocab = "ORA, Quick Share, Word 2016, lakh, crore, rupees, GST, percent."
+        extra_vocab = f"{self._assistant_name}, Quick Share, Word 2016, lakh, crore, rupees, GST, percent."
         base_prompt = (self._initial_prompt_fn() or "").strip()
         prompt = (
             f"{base_prompt} {extra_vocab}".strip()
             if base_prompt
-            else f"ORA desktop assistant commands: open Calculator, Chrome, Spotify, Downloads, Documents, Desktop. {extra_vocab}"
+            else f"{self._assistant_name} desktop assistant commands: open Calculator, Chrome, Spotify, Downloads, Documents, Desktop. {extra_vocab}"
         )
         # Keep Whisper's internal Silero pass only for longer multi-second captures to avoid double-trimming crisp short utterances
         use_vad = len(audio) > int(4.5 * SR)
@@ -1289,7 +1286,7 @@ class VoiceEngine:
             return False
 
     def _is_tts_echo(self, text: str) -> bool:
-        """Return True when captured STT matches ORA's own recently spoken TTS output."""
+        """Return True when captured STT matches the assistant's own recently spoken TTS output."""
         if not text:
             return False
         stripped = self._strip_wake_prefix(text)

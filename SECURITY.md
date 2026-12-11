@@ -1,6 +1,6 @@
 # AIDE Security Architecture & Verification
 
-This document explains how AIDE / ORA protects your files, voice audio, credentials, and network privacy—and honestly describes what an in-app security layer **cannot** guarantee on its own.
+This document explains how AIDE / Jarvis protects your files, voice audio, credentials, and network privacy—and honestly describes what an in-app security layer **cannot** guarantee on its own.
 
 ---
 
@@ -101,5 +101,5 @@ Enable-NetFirewallRule -DisplayName "AIDE Block Python Outbound"
 
 - **Native C/C++ libraries & Edge WebView2 internals**: Python's `NetworkGuard` hooks Python's `socket` module. It cannot intercept raw Win32/Winsock calls made directly inside native C/C++ DLLs or inside Microsoft's `msedgewebview2.exe` process. The strict CSP (`default-src 'self'`) prevents AIDE's UI pages from loading remote assets, and a Windows Firewall rule blocks `python.exe` at the OS level, though `msedgewebview2.exe` is a shared Windows component.
 - **External apps you launch**: Once AIDE launches an application (e.g., Chrome) or opens Google Calendar in your external browser after confirmation, that external app runs outside AIDE's sandbox.
-- **Microphone while Wake Word is ON**: To detect wake phrases (`"ora"`, `"hey aide"`, etc.), the microphone stream stays open in memory feeding Vosk's constrained grammar. No audio is written to disk or sent over the network, and turning Wake Word **OFF** closes the microphone stream completely except during Push-to-Talk.
+- **Microphone while Wake Word is ON**: To detect configured wake phrases (`"jarvis"`, `"hey jarvis"`, `"okay jarvis"`, `"wake up jarvis"`), the microphone stream stays open in memory feeding Vosk's constrained grammar. No audio is written to disk or sent over the network, and turning Wake Word **OFF** closes the microphone stream completely except during Push-to-Talk.
 - **Local machine trust**: AIDE assumes your Windows user account itself is not already compromised by malware or an admin attacker.

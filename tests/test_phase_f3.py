@@ -88,7 +88,7 @@ def test_base_en_stt_with_vad_and_prompt_offline(safe_sandbox: pathlib.Path) -> 
         config.ROOT,
         cfg,
         log_path=safe_sandbox / "voice.log",
-        initial_prompt_fn=lambda: "AIDE commands: open Downloads folder, Calculator, Chrome.",
+        initial_prompt_fn=lambda: "Jarvis commands: open Downloads folder, Calculator, Chrome.",
     )
     try:
         kokoro = tts._ensure_kokoro()

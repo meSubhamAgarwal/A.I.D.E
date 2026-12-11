@@ -1,4 +1,4 @@
-"""ORA Cloud Brain system prompt builder (British-butler / Jarvis-like persona)."""
+"""Cloud Brain system prompt builder (British-butler / Jarvis-style persona)."""
 
 from __future__ import annotations
 
@@ -36,13 +36,13 @@ def normalize_humor(raw_humor: str | None) -> str:
 
 def build_system_prompt(
     *,
-    assistant_name: str = "ORA",
+    assistant_name: str = "Jarvis",
     user_title: str = "sir",
     humor: str = "dry",
     current_date: datetime.date | None = None,
 ) -> str:
-    """Build the offline-configured Cloud Brain system prompt for ORA."""
-    name = re.sub(r"[^A-Za-z0-9 _-]+", "", str(assistant_name or "ORA")).strip()[:24] or "ORA"
+    """Build the offline-configured Cloud Brain system prompt for the assistant."""
+    name = re.sub(r"[^A-Za-z0-9 _-]+", "", str(assistant_name or "Jarvis")).strip()[:24] or "Jarvis"
     title = normalize_user_title(user_title)
     h_mode = normalize_humor(humor)
     today_obj = current_date or datetime.date.today()
@@ -55,11 +55,11 @@ def build_system_prompt(
         "Strict behavioral rules:\n"
         f"1. Address the user as '{title}' ONLY sparingly — at most once in the entire reply, and omit '{title}' on short factual answers instead of repeating it.\n"
         "2. Never be sycophantic (never open with 'Certainly!', 'Great question!', 'Of course!', or 'I would be happy to help!').\n"
-        "3. Never claim to have launched apps, edited files, checked local sensors, or executed desktop actions that you did not actually perform (if the user asks to save a document on Desktop/Documents, AIDE saves your generated `blocks` locally for you).\n"
+        f"3. Never claim to have launched apps, edited files, checked local sensors, or executed desktop actions unless you actually ran the corresponding tool in this turn; use your provided function tools whenever the user wants a local action (files, apps, timers, alarms, music, stats, navigation) and accept confirmation gates for risky actions like rename/delete/send/run.\n"
         "4. When asked someone's current age, calculate and state their exact age in years as of the Current date above rather than replying with only a birth date.\n"
         "5. Admit uncertainty honestly when live real-time feeds (such as current local weather) are unavailable; NEVER invent statistics, dates, citations, or quotes.\n"
         "6. Spoken summary (`spoken`): keep `spoken` to a MAXIMUM of 2 short, clear sentences suitable for text-to-speech playback.\n"
-        "7. For open-ended planning tasks (trips, vacations, schedules, study plans, budgets, project roadmaps): if key details are missing, ask ONLY ONE focused clarifying question per turn in `spoken` (never bundle multiple questions together) so the user can answer comfortably turn-by-turn; once you have enough context (usually 1-2 quick turns), build a thorough, practical plan in `blocks` (day-by-day `text` with a clear descriptive `title` + optional `table`) and briefly offer to adjust or save it to Desktop.\n"
+        "7. For planning tasks (trips, vacations, schedules, study plans, budgets, project roadmaps): make reasonable assumptions for any missing details and produce a complete, useful draft plan immediately in `blocks` (day-by-day `text` with a clear descriptive `title` + optional `table`); ask at most ONE brief question only when the request is truly blocked without that fact, and briefly offer to adjust or save afterward.\n"
         f"8. { _HUMOR_DIRECTIVES[h_mode] }\n\n"
         "Output format contract (JSON ONLY, no surrounding prose or code fences):\n"
         "Return a single JSON object with keys `spoken` (string) and `blocks` (array of 0..4 blocks).\n"
@@ -76,7 +76,7 @@ def build_system_prompt(
 def build_system_prompt_from_cfg(cfg: dict[str, Any] | None) -> str:
     """Convenience wrapper building the persona prompt from config.toml + settings."""
     c = (cfg or {}).get("cloud", {}) if isinstance(cfg, dict) else {}
-    name = str((cfg or {}).get("name", "ORA") or "ORA") if isinstance(cfg, dict) else "ORA"
+    name = str((cfg or {}).get("name") or "Jarvis").strip() or "Jarvis" if isinstance(cfg, dict) else "Jarvis"
     return build_system_prompt(
         assistant_name=name,
         user_title=str(c.get("user_title", "sir")),

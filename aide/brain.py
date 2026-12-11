@@ -54,10 +54,13 @@ class Brain:
         on_cloud_dispatch: Callable[..., tuple[bool, str, str]] | None = None,
         on_cloud_cancel: Callable[[], None] | None = None,
         cloud_status_fn: Callable[[], tuple[bool, str]] | None = None,
+        cloud_quota_reached_fn: Callable[[], bool] | None = None,
+        is_music_active_fn: Callable[[], bool] | None = None,
         latest_draft_fn: Callable[[], dict[str, Any] | None] | None = None,
         on_live_mode: Callable[[bool], None] | None = None,
     ) -> None:
         self._cfg = cfg
+        self._assistant_name = str((cfg or {}).get("name") or "Jarvis").strip() or "Jarvis"
         self._actions = actions
         self._audit = audit
         self._scheduler = scheduler
@@ -72,9 +75,12 @@ class Brain:
         self._on_cloud_dispatch = on_cloud_dispatch
         self._on_cloud_cancel = on_cloud_cancel or (lambda: None)
         self._cloud_status_fn = cloud_status_fn
+        self._cloud_quota_reached_fn = cloud_quota_reached_fn
+        self._is_music_active_fn = is_music_active_fn
         self._latest_draft_fn = latest_draft_fn
         self._on_live_mode = on_live_mode or (lambda _on: None)
         self._latest_draft: dict[str, Any] | None = None
+        self._music_active_local = False
 
         self._lock = threading.RLock()
         self.memory = ContextMemory(max_turns=8)
@@ -197,7 +203,7 @@ class Brain:
             name="rename_file",
             description="Rename a file inside Desktop, Documents, or Downloads without overwriting existing files.",
             args_schema={"source": "string", "new_name": "string", "folder": "string"},
-            risk_level="safe",
+            risk_level="confirm",
             handler=lambda a: self._tool_rename_file(
                 source=str(a.get("source", "")),
                 new_name=str(a.get("new_name", "")),
@@ -434,15 +440,18 @@ class Brain:
             if cand.lower() not in {"a document", "document", "a file", "file", "a note", "note", "text", "a text file", "txt", "markdown", "html"}:
                 title = cand
 
-        # Check if utterance is asking to generate NEW content and save it in one shot (e.g. "plan X and save to desktop")
+        # Check if utterance is asking to generate NEW content and save it in one shot (e.g. "plan X and save it to desktop")
         has_generate_topic = bool(
             re.search(
                 r"\b(?:plan|write|draft|prepare|build|generate|outline|design)\b",
                 low,
             )
-            and not re.search(
-                r"\b(?:save|store|export)\s+(?:this|that|it|everything|all\s+(?:that|this|of\s+it)|this\s+plan|that\s+plan|this\s+itinerary)\b",
-                low,
+            and (
+                bool(re.match(r"^(?:please\s+)?(?:plan|write|draft|prepare|build|generate|outline|design)\b", low))
+                or not re.search(
+                    r"\b(?:save|store|export)\s+(?:this|that|it|everything|all\s+(?:that|this|of\s+it)|this\s+plan|that\s+plan|this\s+itinerary)\b",
+                    low,
+                )
             )
         )
         return {
@@ -634,6 +643,7 @@ class Brain:
         if not q:
             lib = self._music.list_library()
             if lib["tracks"]:
+                self._music_active_local = True
                 self._on_music_command("play_queue", lib["tracks"], "all")
                 self._audit.log_action("music_play_all", "all", "allowed", f"tracks={len(lib['tracks'])}")
                 return f"Playing {len(lib['tracks'])} songs from your Music library."
@@ -648,11 +658,13 @@ class Brain:
             picked = rotated[0]
             picked_title = picked.get("title") or picked.get("full_title") or picked.get("filename", "Track")
             self.memory.set_entity("track", picked_title)
+            self._music_active_local = True
             self._on_music_command("play_queue", rotated, "random")
             self._audit.log_action("music_play_random", picked_title, "allowed", f"tracks={len(rotated)}")
             return f"Playing random track: {picked_title}."
         mood_name, mood_tracks = self._music.match_mood(q)
         if mood_name and mood_tracks:
+            self._music_active_local = True
             self._on_music_command("play_queue", [t.to_dict() for t in mood_tracks], mood_name)
             self._audit.log_action("music_play_mood", mood_name, "allowed", f"tracks={len(mood_tracks)}")
             return f"Playing {len(mood_tracks)} songs from your {mood_name} folder."
@@ -661,12 +673,17 @@ class Brain:
         tr = self._music.match_track(q)
         if tr is not None:
             self.memory.set_entity("track", tr.short_title)
+            self._music_active_local = True
             self._on_music_command("play_queue", [tr.to_dict()], tr.mood)
             self._audit.log_action("music_play_track", tr.short_title, "allowed", tr.mood)
             return f"Playing {tr.short_title}."
         return f"I couldn't find '{q}' in your local Music library."
 
     def _tool_music_control(self, action: str) -> str:
+        if action == "stop":
+            self._music_active_local = False
+        elif action in ("resume", "next", "prev", "forward", "rewind"):
+            self._music_active_local = True
         self._on_music_command(action, [], "")
         # Small immediate playback adjustments execute silently without interrupting audio/room
         self.last_should_speak = False
@@ -704,7 +721,7 @@ class Brain:
                     {
                         "role": "system",
                         "content": (
-                            "You are ORA, a concise offline personal desktop assistant. "
+                            f"You are {self._assistant_name}, a concise offline personal desktop assistant. "
                             "Answer in one or two short sentences. You cannot execute commands or access files."
                         ),
                     },
@@ -731,9 +748,14 @@ class Brain:
             return None
 
     @staticmethod
-    def _parse_oral_confirm(text: str) -> str | None:
+    def _parse_oral_confirm(text: str, assistant_name: str = "Jarvis") -> str | None:
         """Parse natural oral yes/no confirmation (stripping optional leading wake phrase)."""
-        clean = re.sub(r"^(?:hey\s+aide|hey\s+aid|aide)\b[\s,.:!?-]*", "", (text or "").lower()).strip()
+        nm = re.escape((assistant_name or "Jarvis").strip().lower())
+        clean = re.sub(
+            rf"^\s*(?:(?:hey|okay|ok|wake\s+up)\s+)*{nm}\b[\s,.:!?-]*",
+            "",
+            (text or "").lower(),
+        ).strip()
         clean = re.sub(r"[^\w\s']", " ", clean)
         toks = set(clean.split())
         if not toks:
@@ -752,7 +774,12 @@ class Brain:
         if not pending:
             return None
 
-        low = re.sub(r"^(?:hey\s+aide|hey\s+aid|aide)\b[\s,.:!?-]*", "", cleaned.lower()).strip().rstrip(".!?")
+        nm = re.escape(self._assistant_name.strip().lower())
+        low = re.sub(
+            rf"^\s*(?:(?:hey|okay|ok|wake\s+up)\s+)*{nm}\b[\s,.:!?-]*",
+            "",
+            cleaned.lower(),
+        ).strip().rstrip(".!?")
         if low in {"cancel", "never mind", "nevermind", "forget it", "no", "keep it", "keep it open"}:
             self._pending_clarification = None
             return "Cancelled."
@@ -760,7 +787,7 @@ class Brain:
         kind = pending["kind"]
         if kind == "confirm_force_close":
             self._pending_clarification = None
-            ans = self._parse_oral_confirm(cleaned)
+            ans = self._parse_oral_confirm(cleaned, self._assistant_name)
             if ans == "no":
                 return "Cancelled. Left the app open."
             if ans == "yes":
@@ -773,7 +800,7 @@ class Brain:
 
         if kind == "confirm_close_all":
             self._pending_clarification = None
-            ans = self._parse_oral_confirm(cleaned)
+            ans = self._parse_oral_confirm(cleaned, self._assistant_name)
             if ans == "no":
                 return "Cancelled."
             if ans == "yes":
@@ -782,7 +809,7 @@ class Brain:
 
         if kind == "confirm_force_close_multi":
             self._pending_clarification = None
-            ans = self._parse_oral_confirm(cleaned)
+            ans = self._parse_oral_confirm(cleaned, self._assistant_name)
             if ans == "no":
                 return "Cancelled. Left remaining apps open."
             if ans == "yes":
@@ -1053,13 +1080,14 @@ class Brain:
         return " ".join(parts)
 
     @staticmethod
-    def _strip_leading_vocative(text: str) -> str:
-        """Strip leading assistant address ('Okay ORA, ...', 'Hey ORA, ...') when a command follows."""
+    def _strip_leading_vocative(text: str, assistant_name: str = "Jarvis") -> str:
+        """Strip leading assistant address ('Jarvis, ...', 'Hey Jarvis, ...', 'Okay Jarvis, ...') when a command follows."""
         s = (text or "").strip()
         if not s:
             return s
+        nm = re.escape((assistant_name or "Jarvis").strip().lower())
         s = re.sub(
-            r"^\s*(?:(?:okay|ok|alright|hey|hi|hello|please|now|so|well|and)[,\s]+)*(?:ora|aura|aide?)\b[\s,.:!?-]+(?=\w)",
+            rf"^\s*(?:(?:okay|ok|alright|hey|hi|hello|please|now|so|well|and|wake\s+up)[,\s]+)*{nm}\b[\s,.:!?-]+(?=\w)",
             "",
             s,
             flags=re.IGNORECASE,
@@ -1082,7 +1110,7 @@ class Brain:
             if raw_input:
                 self._on_cloud_cancel()
             if self._pending_clarification is None:
-                raw_input = self._strip_leading_vocative(raw_input)
+                raw_input = self._strip_leading_vocative(raw_input, self._assistant_name)
             tasks = self._split_task_chain(raw_input)
             if len(tasks) <= 1:
                 normalized_input = tasks[0] if tasks else text
@@ -1125,6 +1153,198 @@ class Brain:
                 self.last_route or "unknown",
             )
 
+    def _is_music_active(self) -> bool:
+        ext_active = bool(self._is_music_active_fn()) if self._is_music_active_fn is not None else False
+        return ext_active or bool(self._music_active_local)
+
+    def _is_cloud_eligible(self) -> bool:
+        """True only when cloud coordinator is wired, enabled, online, key present, and within daily quota."""
+        if self._on_cloud_dispatch is None:
+            return False
+        cl = self._cfg.get("cloud", {}) if isinstance(self._cfg, dict) else {}
+        sec = self._cfg.get("security", {}) if isinstance(self._cfg, dict) else {}
+        if not bool(cl.get("enabled", False)) or bool(sec.get("offline_mode", True)):
+            return False
+        if self._cloud_status_fn is not None:
+            ok, _ = self._cloud_status_fn()
+            if not ok:
+                return False
+        if self._cloud_quota_reached_fn is not None and self._cloud_quota_reached_fn():
+            return False
+        return True
+
+    def _dispatch_to_cloud(self, cleaned: str) -> str | None:
+        if self._on_cloud_dispatch is None:
+            return None
+        save_req = self._parse_save_doc_request(cleaned)
+        if save_req is not None and save_req.get("needs_generate"):
+            default_save = str(self._cfg.get("files", {}).get("default_save_folder") or "")
+            target_folder = save_req["folder"] or default_save
+            try:
+                accepted, cloud_ack, cloud_route = self._on_cloud_dispatch(
+                    cleaned,
+                    auto_save={
+                        "folder": target_folder,
+                        "title": save_req["title"],
+                        "ext": save_req["ext"],
+                    },
+                )
+            except TypeError:
+                accepted, cloud_ack, cloud_route = self._on_cloud_dispatch(cleaned)
+        else:
+            accepted, cloud_ack, cloud_route = self._on_cloud_dispatch(cleaned)
+        if accepted:
+            self.keep_conversation_open = False
+            self.last_route = cloud_route or "cloud_pending"
+            self.last_should_speak = bool(cloud_ack) and cloud_route != "cloud_pending"
+            return cloud_ack
+        return None
+
+    def _handle_music_playback_control(
+        self,
+        p: ParsedUtterance,
+        lower: str,
+        act_set: set[str],
+        resolved_text: str,
+        *,
+        fast_only: bool = False,
+    ) -> str | None:
+        """Handle playback controls; 'next/skip' fires ONLY when music is active AND <= 3 words."""
+        if self._music is None or p.domains.intersection({"alarm", "timer"}):
+            return None
+        word_count = len(re.findall(r"[a-zA-Z0-9']+", resolved_text or ""))
+        music_noun = bool(p.domains.intersection({"music", "song", "track", "playlist"}))
+
+        controls: list[tuple[str, str]] = [
+            ("pause", "pause"),
+            ("resume", "resume"),
+            ("stop", "stop"),
+            ("next", "next"),
+        ]
+        if not fast_only:
+            controls = [
+                ("forward", "forward"),
+                ("rewind", "rewind"),
+                ("pause", "pause"),
+                ("resume", "resume"),
+                ("stop", "stop"),
+                ("next", "next"),
+                ("prev", "prev"),
+            ]
+
+        for act, cmd_name in controls:
+            if act not in act_set:
+                continue
+            if cmd_name == "next":
+                # Stage B.3: next/skip fires ONLY when music is active AND utterance is <= 3 words
+                if self._is_music_active() and word_count <= 3:
+                    return self.registry.execute("music_control", {"action": "next"}).output
+                continue
+            if fast_only and cmd_name in ("stop", "pause", "resume") and word_count > 4 and not music_noun:
+                continue
+            return self.registry.execute("music_control", {"action": cmd_name}).output
+
+        if "volume" in p.raw_tokens or "mute" in p.raw_tokens or "louder" in p.raw_tokens or "quieter" in p.raw_tokens:
+            pct_m = re.search(r"\b(\d{1,3})\s*%?", lower)
+            if "mute" in p.raw_tokens:
+                self._on_music_command("volume_set", [], "0")
+                self.last_should_speak = False
+                self.last_route = "music_control"
+                return self.comms.render("music_muted", mode=ResponseMode.COMMAND)
+            if pct_m and ("set" in act_set or "to" in p.raw_tokens or "volume" in p.raw_tokens):
+                val = max(0, min(100, int(pct_m.group(1))))
+                self._on_music_command("volume_set", [], str(val))
+                self.last_should_speak = False
+                self.last_route = "music_control"
+                return f"Set music volume to {val}%."
+            if any(w in p.raw_tokens for w in ("down", "lower", "decrease", "reduce", "quieter", "soft", "less")):
+                return self.registry.execute("music_control", {"action": "volume_down"}).output
+            if any(w in p.raw_tokens for w in ("up", "increase", "raise", "louder", "higher", "more")):
+                return self.registry.execute("music_control", {"action": "volume_up"}).output
+        return None
+
+    def _handle_datetime_fast(self, p: ParsedUtterance, lower: str) -> str | None:
+        _time_concepts = {"travel", "zone", "zones", "dilation", "machine", "line", "frame", "limit", "management", "complexity"}
+        _is_dt_query = bool(
+            re.search(
+                r"\b(?:what(?:'s|\s+is)?\s+(?:the\s+|your\s+|today(?:'s)?\s+)?(?:time|date|day)|"
+                r"(?:current|local)\s+(?:time|date|day)|"
+                r"(?:time|date|day)\s+(?:now|today|is\s+it|please)|"
+                r"tell\s+(?:me\s+)?(?:the\s+|today(?:'s)?\s+)?(?:time|date|day)|"
+                r"today(?:'s)?\s+date|what\s+day\s+is\s+(?:today|it)|check\s+(?:the\s+)?clock)\b",
+                lower,
+            )
+        )
+        if (
+            not {"file", "folder"}.intersection(p.domains)
+            and not _time_concepts.intersection(p.raw_tokens)
+            and (
+                _is_dt_query
+                or (
+                    {"time", "date", "day", "today", "clock"}.intersection(p.raw_tokens)
+                    and len(p.raw_tokens) <= 5
+                    and not {"possible", "impossible", "why", "how", "mean", "meaning", "explain", "about", "think"}.intersection(p.raw_tokens)
+                )
+            )
+        ):
+            return self.registry.execute("get_datetime", {}).output
+        return None
+
+    def _try_tier0_fast_path(
+        self,
+        resolved_text: str,
+        p: ParsedUtterance,
+        lower: str,
+        act_set: set[str],
+    ) -> str | None:
+        """Small exact Tier 0 fast-path when Cloud agent is eligible."""
+        # 1. stop / pause / resume / volume (and active short next)
+        music_reply = self._handle_music_playback_control(p, lower, act_set, resolved_text, fast_only=True)
+        if music_reply is not None:
+            return music_reply
+
+        # 2. time / date
+        dt_reply = self._handle_datetime_fast(p, lower)
+        if dt_reply is not None:
+            return dt_reply
+
+        # 3. alarms / timers with explicit numbers only
+        if self._scheduler is not None:
+            if "timer" in p.domains:
+                sec = parse_duration_seconds(resolved_text)
+                if sec:
+                    lbl_txt = re.sub(r"\b\d+\s*(?:hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\b", "", p.target_text).strip()
+                    label = lbl_txt.title() if lbl_txt else "Timer"
+                    return self.registry.execute("set_timer", {"seconds": sec, "label": label}).output
+            if "alarm" in p.domains or ("remind" in p.raw_tokens and parse_time_hm(resolved_text)):
+                hm = parse_time_hm(resolved_text)
+                if hm:
+                    lbl_txt = re.sub(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?\b", "", p.target_text).strip()
+                    label = lbl_txt.title() if lbl_txt else "Alarm"
+                    return self.registry.execute("set_alarm", {"time_hm": hm, "label": label}).output
+
+        # 4. "open <app>" only with high fuzzy confidence (>= 88)
+        _non_app_info = bool(
+            {"net", "internet", "web", "online", "weather", "trending", "news", "price", "score", "who", "what", "why", "how", "when", "where", "which", "explain", "compare", "song", "music"}.intersection(p.raw_tokens)
+        )
+        if (
+            "open" in act_set
+            and not _non_app_info
+            and not p.domains.intersection({"alarm", "timer", "calendar", "music", "song", "track", "playlist", "folder", "directory", "file", "doc"})
+        ):
+            target = p.target_text
+            if not target and "spotify" in p.domains:
+                target = "spotify"
+            if target and len(target.split()) <= 4:
+                app_cands = self._actions._apps.search_candidates(target, limit=3)  # noqa: SLF001
+                if (
+                    app_cands
+                    and app_cands[0][1] >= 88.0
+                    and (len(app_cands) == 1 or (app_cands[0][1] - app_cands[1][1]) > 4.0)
+                ):
+                    return self.registry.execute("open_app", {"app_name": app_cands[0][0].name}).output
+        return None
+
     def _handle_inner(self, text: str) -> str:
         self.registry.last_executed_tool = ""
         cleaned = (text or "").strip()
@@ -1146,41 +1366,12 @@ class Brain:
         lower = p.normalized
         act_set = set(p.actions)
 
-        # 1. Help & conversational boss/gentleman greetings, wake-calls, check-ins, and farewells
-        if "help" in p.raw_tokens or lower in {"commands", "capabilities"}:
-            return HELP_TEXT
-
+        nm_low = self._assistant_name.strip().lower()
+        nm_re = re.escape(nm_low)
         norm_conv = re.sub(r"[^\w\s]", "", (resolved_text or "").lower()).strip()
         norm_conv = re.sub(r"\s+", " ", norm_conv)
-        if re.fullmatch(
-            r"(?:hey\s+(?:(?:ora|aura|aide)\s+)?)?(?:wake\s+up(?:\s+(?:ora|aura|aide))?|(?:ora|aura|aide)\s+wake\s+up|you\s+awake|rise\s+and\s+shine)",
-            norm_conv,
-        ):
-            return self.comms.render("wake_call", mode=ResponseMode.CONVERSATIONAL)
-        if norm_conv in {"im home", "i am home", "im home ora", "im home aide", "i am home ora", "i am home aide", "back home", "im back home"}:
-            return self.comms.render_presence("im_home")
-        if norm_conv in {"im back", "i am back", "im back ora", "im back aide", "i am back ora", "i am back aide"}:
-            return self.comms.render_presence("im_back")
-        if norm_conv in {"good morning", "morning", "good morning aide", "good morning ora", "good morning aura"}:
-            return self.comms.render_presence("good_morning")
-        if norm_conv in {"good afternoon", "afternoon", "good afternoon aide", "good afternoon ora", "good afternoon aura"}:
-            return self.comms.render("good_afternoon", mode=ResponseMode.CONVERSATIONAL)
-        if norm_conv in {"good evening", "evening", "good evening aide", "good evening ora", "good evening aura"}:
-            return self.comms.render("good_evening", mode=ResponseMode.CONVERSATIONAL)
-        if norm_conv in {"good night", "goodnight", "night", "good night aide", "good night ora", "good night aura", "sweet dreams"}:
-            self.keep_conversation_open = False
-            return self.comms.render_presence("good_night")
-        if norm_conv in {"hi", "hello", "hey", "hey there", "hi aide", "hello aide", "hey aide", "hi ora", "hello ora", "hey ora", "ora", "aura", "hi aura", "hello aura", "hey aura", "yo aide", "yo ora"}:
-            return self.comms.render("greeting", mode=ResponseMode.CONVERSATIONAL)
-        if norm_conv in {
-            "thanks", "thank you", "thank you very much", "appreciate it", "well done", "good job",
-        }:
-            return self.comms.render_presence("thanks")
-        if norm_conv in {
-            "are you there", "you there", "how are you", "how are you doing",
-            "hows it going", "how is it going", "are you online", "status check",
-        }:
-            return self.comms.render_presence("how_are_you")
+
+        # Essential status, quiet, and live-mode controls stay instant regardless of cloud mode
         if re.search(
             r"\b(?:(?:r\s*u|are\s+you)\s+connected\s+to\s+(?:the\s+)?(?:cloud|claude|gemini)|connected\s+to\s+(?:the\s+)?(?:cloud|claude|gemini)|(?:cloud|gemini)\s+(?:connected|status|online|ready|working|active|enabled)|is\s+(?:the\s+)?(?:cloud|gemini)\s+(?:on|up|connected|ready|working))\b",
             norm_conv,
@@ -1197,19 +1388,11 @@ class Brain:
             if bool(cl.get("enabled", False)) and not bool(sec.get("offline_mode", True)):
                 return f"Yes, {title}. Cloud Brain is enabled."
             return f"No, {title}. Cloud Brain is not connected."
-        if norm_conv in {
-            "bye", "goodbye", "good bye", "bye aide", "goodbye aide", "good bye aide",
-            "bye ora", "goodbye ora", "good bye ora", "bye aura", "goodbye aura", "good bye aura",
-            "bye bye", "see you", "see ya", "take care",
-            "thats all", "that will be all", "dismissed", "stand down",
-        }:
-            self.keep_conversation_open = False
-            self._on_live_mode(False)
-            return self.comms.render("farewell", mode=ResponseMode.CONVERSATIONAL)
+
         if (
             norm_conv in {"quiet", "shh", "shhh", "silence", "hush"}
             or re.match(
-                r"^(?:please\s+|ora\s+|hey\s+ora\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|stop\s+(?:talking|speaking|listening)|quiet\s+please|mute\s+yourself)\b",
+                rf"^(?:please\s+|(?:hey\s+|okay\s+|ok\s+)?{nm_re}\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|stop\s+(?:talking|speaking|listening)|quiet\s+please|mute\s+yourself)\b",
                 norm_conv,
             )
         ):
@@ -1218,6 +1401,7 @@ class Brain:
             self.last_route = "voice_quiet"
             self.last_should_speak = False
             return "Standing by quietly, sir."
+
         if re.search(
             r"\b(?:(?:start|enable|enter|turn\s+on|begin|activate)\s+(?:jarvis\s+)?live(?:\s+talk|\s+sync|\s+conversation)?(?:\s+mode)?|"
             r"live\s+(?:talk|sync|conversation)\s+mode|talk\s+continuously)\b",
@@ -1227,6 +1411,7 @@ class Brain:
             self.keep_conversation_open = True
             self.last_route = "live_mode_on"
             return "Live conversation mode is active, sir. Take your time — I'll stay with you until you tell me to stop."
+
         if re.search(
             r"\b(?:stop|end|exit|disable|turn\s+off|leave|pause)\s+(?:jarvis\s+)?live(?:\s+talk|\s+sync|\s+conversation)?(?:\s+mode)?\b",
             norm_conv,
@@ -1236,10 +1421,64 @@ class Brain:
             self.last_route = "live_mode_off"
             return "Ended live conversation mode, sir."
 
-        # 2. Disabled email boundary
+        # Disabled email boundary (safety gate applies in both cloud and offline modes)
         if p.domains.intersection({"email", "mail", "inbox", "gmail"}):
             self._audit.log_action("email_disabled", lower, "blocked", "out of scope")
             return "Email is disabled."
+
+        # Stage B: when Cloud Brain is eligible, use small exact Tier 0 fast-paths and route all else (including small talk) to Cloud LLM
+        if self._is_cloud_eligible():
+            fast_reply = self._try_tier0_fast_path(resolved_text, p, lower, act_set)
+            if fast_reply is not None:
+                return fast_reply
+            dispatched = self._dispatch_to_cloud(cleaned)
+            if dispatched is not None:
+                return dispatched
+
+        # 1. Help & offline fallback templates for greetings, wake-calls, check-ins, small talk, and farewells
+        if "help" in p.raw_tokens or lower in {"commands", "capabilities"}:
+            return HELP_TEXT
+
+        if re.fullmatch(
+            rf"(?:(?:hey|okay|ok)\s+(?:{nm_re}\s+)?)?(?:wake\s+up(?:\s+{nm_re})?|{nm_re}\s+wake\s+up|you\s+awake|rise\s+and\s+shine)",
+            norm_conv,
+        ):
+            return self.comms.render("wake_call", mode=ResponseMode.CONVERSATIONAL)
+        if norm_conv in {"im home", "i am home", f"im home {nm_low}", f"i am home {nm_low}", "back home", "im back home"}:
+            return self.comms.render_presence("im_home")
+        if norm_conv in {"im back", "i am back", f"im back {nm_low}", f"i am back {nm_low}"}:
+            return self.comms.render_presence("im_back")
+        if norm_conv in {"good morning", "morning", f"good morning {nm_low}"}:
+            return self.comms.render_presence("good_morning")
+        if norm_conv in {"good afternoon", "afternoon", f"good afternoon {nm_low}"}:
+            return self.comms.render("good_afternoon", mode=ResponseMode.CONVERSATIONAL)
+        if norm_conv in {"good evening", "evening", f"good evening {nm_low}"}:
+            return self.comms.render("good_evening", mode=ResponseMode.CONVERSATIONAL)
+        if norm_conv in {"good night", "goodnight", "night", f"good night {nm_low}", "sweet dreams"}:
+            self.keep_conversation_open = False
+            return self.comms.render_presence("good_night")
+        if norm_conv in {
+            "hi", "hello", "hey", "hey there",
+            nm_low, f"hi {nm_low}", f"hello {nm_low}", f"hey {nm_low}", f"okay {nm_low}", f"ok {nm_low}", f"yo {nm_low}",
+        }:
+            return self.comms.render("greeting", mode=ResponseMode.CONVERSATIONAL)
+        if norm_conv in {
+            "thanks", "thank you", "thank you very much", "appreciate it", "well done", "good job",
+        }:
+            return self.comms.render_presence("thanks")
+        if norm_conv in {
+            "are you there", "you there", "how are you", "how are you doing",
+            "hows it going", "how is it going", "are you online", "status check",
+        }:
+            return self.comms.render_presence("how_are_you")
+        if norm_conv in {
+            "bye", "goodbye", "good bye", f"bye {nm_low}", f"goodbye {nm_low}", f"good bye {nm_low}",
+            "bye bye", "see you", "see ya", "take care",
+            "thats all", "that will be all", "dismissed", "stand down",
+        }:
+            self.keep_conversation_open = False
+            self._on_live_mode(False)
+            return self.comms.render("farewell", mode=ResponseMode.CONVERSATIONAL)
 
         # 3. Safe Math & Unit Conversions (before app/generic rules; ignore alarm/timer/calendar/music/volume phrases)
         if not p.domains.intersection({"alarm", "timer", "calendar", "event", "meeting", "music"}) and "volume" not in p.raw_tokens:
@@ -1394,17 +1633,9 @@ class Brain:
 
         # 10. Music Controls & Local Library
         if self._music is not None:
-            for act, cmd_name in (
-                ("forward", "forward"),
-                ("rewind", "rewind"),
-                ("pause", "pause"),
-                ("resume", "resume"),
-                ("stop", "stop"),
-                ("next", "next"),
-                ("prev", "prev"),
-            ):
-                if act in act_set and not p.domains.intersection({"alarm", "timer"}):
-                    return self.registry.execute("music_control", {"action": cmd_name}).output
+            music_ctrl_reply = self._handle_music_playback_control(p, lower, act_set, resolved_text, fast_only=False)
+            if music_ctrl_reply is not None:
+                return music_ctrl_reply
 
             if "shuffle" in act_set or "shuffle" in p.raw_tokens:
                 q_shuf = re.sub(r"\b(?:the|queue|songs?|tracks?|music|playlist|up)\b", "", p.target_text, flags=re.I).strip()
@@ -1418,22 +1649,6 @@ class Brain:
             if "random" in act_set or "random" in p.raw_tokens:
                 return self.registry.execute("play_music", {"query": "random"}).output
 
-            if "volume" in p.raw_tokens or "mute" in p.raw_tokens or "louder" in p.raw_tokens or "quieter" in p.raw_tokens:
-                pct_m = re.search(r"\b(\d{1,3})\s*%?", lower)
-                if "mute" in p.raw_tokens:
-                    self._on_music_command("volume_set", [], "0")
-                    self.last_should_speak = False
-                    return self.comms.render("music_muted", mode=ResponseMode.COMMAND)
-                if pct_m and ("set" in act_set or "to" in p.raw_tokens or "volume" in p.raw_tokens):
-                    val = max(0, min(100, int(pct_m.group(1))))
-                    self._on_music_command("volume_set", [], str(val))
-                    self.last_should_speak = False
-                    return f"Set music volume to {val}%."
-                if any(w in p.raw_tokens for w in ("down", "lower", "decrease", "reduce", "quieter", "soft", "less")):
-                    return self.registry.execute("music_control", {"action": "volume_down"}).output
-                if any(w in p.raw_tokens for w in ("up", "increase", "raise", "louder", "higher", "more")):
-                    return self.registry.execute("music_control", {"action": "volume_up"}).output
-
             _chat_music_q = (
                 bool({"who", "what", "why", "how", "when", "where", "which", "suggest", "recommend", "explain", "about", "history", "meaning", "think"}.intersection(p.raw_tokens))
                 and "play" not in act_set
@@ -1444,30 +1659,9 @@ class Brain:
                 return self.registry.execute("play_music", {"query": p.target_text}).output
 
         # 11. Date, Time & System Resources
-        _time_concepts = {"travel", "zone", "zones", "dilation", "machine", "line", "frame", "limit", "management", "complexity"}
-        _is_dt_query = bool(
-            re.search(
-                r"\b(?:what(?:'s|\s+is)?\s+(?:the\s+|your\s+|today(?:'s)?\s+)?(?:time|date|day)|"
-                r"(?:current|local)\s+(?:time|date|day)|"
-                r"(?:time|date|day)\s+(?:now|today|is\s+it|please)|"
-                r"tell\s+(?:me\s+)?(?:the\s+|today(?:'s)?\s+)?(?:time|date|day)|"
-                r"today(?:'s)?\s+date|what\s+day\s+is\s+(?:today|it)|check\s+(?:the\s+)?clock)\b",
-                lower,
-            )
-        )
-        if (
-            not {"file", "folder"}.intersection(p.domains)
-            and not _time_concepts.intersection(p.raw_tokens)
-            and (
-                _is_dt_query
-                or (
-                    {"time", "date", "day", "today", "clock"}.intersection(p.raw_tokens)
-                    and len(p.raw_tokens) <= 5
-                    and not {"possible", "impossible", "why", "how", "mean", "meaning", "explain", "about", "think"}.intersection(p.raw_tokens)
-                )
-            )
-        ):
-            return self.registry.execute("get_datetime", {}).output
+        dt_reply = self._handle_datetime_fast(p, lower)
+        if dt_reply is not None:
+            return dt_reply
 
         if {"cpu", "ram", "memory", "resources", "usage"}.intersection(p.raw_tokens) or ("system" in p.raw_tokens and "status" in p.raw_tokens):
             return self.registry.execute("get_system_stats", {}).output
@@ -1504,13 +1698,14 @@ class Brain:
                     ),
                     "",
                 )
-                doc_title = save_req["title"] or block_title or str(draft.get("query") or "ORA Notes")
+                doc_title = save_req["title"] or block_title or str(draft.get("query") or f"{self._assistant_name} Notes")
                 doc_body = format_cloud_result_as_document(
                     title=doc_title,
                     query=str(draft.get("query") or ""),
                     spoken=str(draft.get("spoken") or ""),
                     blocks=list(draft.get("blocks") or []),
                     ext=save_req["ext"],
+                    assistant_name=self._assistant_name,
                 )
                 return self.registry.execute(
                     "save_document",
@@ -1544,6 +1739,7 @@ class Brain:
                     "new_name": ren_req["new_name"],
                     "folder": ren_req["folder"],
                 },
+                confirmed=True,
             ).output
 
         # 12. Files & Folders
@@ -1638,14 +1834,9 @@ class Brain:
             return self.comms.polish(llm_reply, ResponseMode.CONVERSATIONAL)
 
         # 15. Optional async Cloud Brain fallback (only when Tier 0 misses and cloud is enabled)
-        if self._on_cloud_dispatch is not None:
-            accepted, cloud_ack, cloud_route = self._on_cloud_dispatch(cleaned)
-            if accepted:
-                # Never open follow-up mic or speak filler while async cloud answer is pending
-                self.keep_conversation_open = False
-                self.last_route = cloud_route or "cloud_pending"
-                self.last_should_speak = bool(cloud_ack) and cloud_route != "cloud_pending"
-                return cloud_ack
+        dispatched = self._dispatch_to_cloud(cleaned)
+        if dispatched is not None:
+            return dispatched
 
         self.keep_conversation_open = False
         self.last_route = "unknown"

@@ -128,12 +128,14 @@ class CommsEngine:
 
     def __init__(self, cfg: dict[str, Any] | None = None) -> None:
         self._cfg = cfg or {}
+        self._assistant_name = str((self._cfg.get("name") or "Jarvis")).strip() or "Jarvis"
         self._last_variant_idx: dict[str, int] = {}
         self._last_presence_reply: dict[str, str] = {}
         self._rng = random.Random()
 
     def update_config(self, cfg: dict[str, Any]) -> None:
         self._cfg = cfg or {}
+        self._assistant_name = str((self._cfg.get("name") or "Jarvis")).strip() or "Jarvis"
 
     def _effective_title(self, title: str | None = None) -> str:
         if title and str(title).strip():
@@ -254,6 +256,6 @@ class CommsEngine:
     def format_system_stats(self, st: dict[str, Any]) -> str:
         return self.polish(
             f"CPU is at {st['cpu_percent']}%, RAM at {st['ram_percent']}% "
-            f"({st['ram_used_gb']} of {st['ram_total_gb']} GB), and ORA uses {st['aide_ram_mb']} MB, sir.",
+            f"({st['ram_used_gb']} of {st['ram_total_gb']} GB), and {self._assistant_name} uses {st['aide_ram_mb']} MB, sir.",
             ResponseMode.TECHNICAL,
         )

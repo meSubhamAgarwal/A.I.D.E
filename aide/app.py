@@ -46,6 +46,7 @@ from .services.music_library import MusicLibrary
 from .services.scheduler import SchedulerService
 from .services.stats import get_system_stats
 from .services.system_actions import SystemActions, format_cloud_result_as_document
+from .services.tool_registry import is_risky_tool
 from .services.voice_engine import VoiceEngine
 
 UI_DIR = pathlib.Path(__file__).resolve().parent / "ui"
@@ -259,6 +260,7 @@ class AideBridge:
 
     def __init__(self) -> None:
         self.cfg = config.load()
+        _, self._cfg_sources = config.load_with_sources()
         self.audit = AuditLogger(config.AUDIT_DB_PATH)
 
         sec = self.cfg.get("security", {})
@@ -305,6 +307,8 @@ class AideBridge:
             key_getter=lambda: key_store.get_secret(key_store.GEMINI_API_KEY_NAME),
             on_result=self._on_cloud_result,
             on_error=self._on_cloud_error,
+            tools_getter=lambda: self.brain.registry.to_gemini_declarations(),
+            tool_executor=self._execute_cloud_tool,
         )
         self.brain = Brain(
             cfg=self.cfg,
@@ -322,6 +326,8 @@ class AideBridge:
             on_cloud_dispatch=self._dispatch_cloud,
             on_cloud_cancel=self.cloud_brain.cancel_active,
             cloud_status_fn=self._get_cloud_status,
+            cloud_quota_reached_fn=lambda: self.cloud_brain.is_quota_reached(self.cfg),
+            is_music_active_fn=lambda: bool(self._now_playing.get("playing", False)),
             latest_draft_fn=self._get_latest_cloud_result,
             on_live_mode=self._on_brain_live_mode,
         )
@@ -360,7 +366,7 @@ class AideBridge:
             on_transcript=self._on_voice_transcript,
             initial_prompt_fn=self._build_stt_prompt,
         )
-        self.assistant_name = str(self.cfg.get("name", "ORA") or "ORA")
+        self.assistant_name = str(self.cfg.get("name") or "Jarvis").strip() or "Jarvis"
         self.hotkey = GlobalHotkeyListener(
             hotkey=str(self.cfg.get("voice", {}).get("ptt_hotkey", "ctrl+f1")),
             on_trigger=self.push_to_talk,
@@ -370,7 +376,24 @@ class AideBridge:
             self.assistant_name,
             f"Ready. Say '{self.assistant_name}', press Ctrl+F1, or type a command.",
         )
-        self.audit.log_action("startup", self.assistant_name, "allowed", "ORA runtime initialized")
+        self.audit.log_action("startup", self.assistant_name, "allowed", f"{self.assistant_name} runtime initialized")
+        eff_m, eff_src = config.resolve_cloud_model(self.cfg, self._cfg_sources)
+        config.log_runtime("STARTUP", f"assistant={self.assistant_name} precedence={config.CONFIG_PRECEDENCE} cloud_model={eff_m or 'unset'} source={eff_src}")
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            self.run_startup_cloud_probe(async_run=True)
+
+    def run_startup_cloud_probe(self, *, async_run: bool = False) -> dict[str, Any] | None:
+        """Run one tiny startup test call (background thread in live app, sync when requested)."""
+        if async_run:
+            t = threading.Thread(
+                target=self.cloud_brain.probe_startup,
+                args=(self.cfg,),
+                name="aide-cloud-probe",
+                daemon=True,
+            )
+            t.start()
+            return None
+        return self.cloud_brain.probe_startup(self.cfg)
 
     def attach_window(self, window: webview.Window) -> None:
         self._window = window
@@ -477,21 +500,68 @@ class AideBridge:
                 self._cloud_daily_used = self.audit.get_cloud_daily_count()
         return accepted, ack, route
 
+    def _execute_cloud_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Run a registry tool from the Cloud LLM loop with risk gating and security guards."""
+        with self.brain.lock:
+            spec = self.brain.registry.get(name)
+            if spec is None:
+                self.audit.log_action("tool_call", str(name), "blocked", "unknown tool")
+                return {
+                    "ok": False,
+                    "needs_confirm": False,
+                    "output": f"Blocked: '{name}' is not an allowlisted tool.",
+                }
+            safe_args = dict(args) if isinstance(args, dict) else {}
+            if is_risky_tool(name, spec):
+                arg_preview = ", ".join(f"{k}={str(v)[:60]}" for k, v in safe_args.items()) or "no args"
+                self.audit.log_action("tool_call", name, "confirm_required", f"args={list(safe_args.keys())}")
+                self._queue_confirm_action(
+                    "cloud_tool",
+                    f"Confirm {name.replace('_', ' ').title()}",
+                    f"{self.assistant_name} wants to run '{name}' ({arg_preview}). Allow this action?",
+                    {"tool": name, "args": safe_args},
+                )
+                return {
+                    "ok": False,
+                    "needs_confirm": True,
+                    "output": f"Confirmation required before executing '{name}'. I have asked the user to confirm.",
+                }
+            res = self.brain.registry.execute(name, safe_args, confirmed=False)
+            if res.needs_confirm:
+                self._queue_confirm_action(
+                    "cloud_tool",
+                    f"Confirm {name.replace('_', ' ').title()}",
+                    f"{self.assistant_name} wants to run '{name}'. Allow this action?",
+                    {"tool": name, "args": safe_args},
+                )
+            ok = bool(res.ok) and not str(res.output).startswith("Blocked:")
+            return {
+                "ok": ok,
+                "needs_confirm": bool(res.needs_confirm),
+                "output": str(res.output),
+            }
+
     def _on_cloud_result(self, result: dict[str, Any]) -> None:
         spoken = str(result.get("spoken", "")).strip()
         if not spoken:
             return
+        already_saved = any(
+            t.get("name") == "save_document" and t.get("ok")
+            for t in (result.get("tools_used") or [])
+            if isinstance(t, dict)
+        )
         auto_save = result.get("auto_save")
-        if isinstance(auto_save, dict):
+        if isinstance(auto_save, dict) and not already_saved:
             try:
                 ext = str(auto_save.get("ext") or ".txt")
-                doc_title = str(auto_save.get("title") or result.get("query") or "ORA Notes")
+                doc_title = str(auto_save.get("title") or result.get("query") or f"{self.assistant_name} Notes")
                 doc_body = format_cloud_result_as_document(
                     title=doc_title,
                     query=str(result.get("query") or ""),
                     spoken=spoken,
                     blocks=list(result.get("blocks") or []),
                     ext=ext,
+                    assistant_name=self.assistant_name,
                 )
                 default_save = str(self.cfg.get("files", {}).get("default_save_folder") or "")
                 saved = self.actions.save_document(
@@ -608,8 +678,31 @@ class AideBridge:
         llm = self.cfg.get("llm", {})
         cl = self.cfg.get("cloud", {})
         mp = self.cfg.get("map", {})
+        eff_model, model_source = config.resolve_cloud_model(self.cfg, getattr(self, "_cfg_sources", None))
+        cloud_enabled = bool(cl.get("enabled", False))
+        offline_mode = bool(sec.get("offline_mode", True))
+        key_saved = bool(self._cloud_key_saved)
+        cap = max(1, int(cl.get("daily_request_cap", 200)))
+        used = int(self.audit.get_cloud_daily_count())
+        self._cloud_daily_used = used
+        last_err = self.cloud_brain.get_last_error()
+        if not cloud_enabled:
+            cloud_state = "disabled"
+        elif offline_mode:
+            cloud_state = "offline_mode"
+        elif not key_saved:
+            cloud_state = "key_missing"
+        elif used >= cap:
+            cloud_state = "quota_reached"
+        elif last_err is not None:
+            cloud_state = "error"
+        elif (cap - used) <= max(5, int(cap * 0.1)):
+            cloud_state = "quota_low"
+        else:
+            cloud_state = "connected"
         return {
-            "offline_mode": bool(sec.get("offline_mode", True)),
+            "assistant_name": self.assistant_name,
+            "offline_mode": offline_mode,
             "wake_word_enabled": bool(v.get("wake_word_enabled", True)),
             "tts_enabled": bool(v.get("tts_enabled", True)),
             "speak_typed_replies": bool(v.get("speak_typed_replies", False)),
@@ -618,19 +711,21 @@ class AideBridge:
             "speech_threshold": float(v.get("speech_threshold", 0.014)),
             "tts_voice": str(v.get("tts_voice", "")),
             "llm_enabled": bool(llm.get("enabled", False)),
-            "cloud_enabled": bool(cl.get("enabled", False)),
+            "cloud_enabled": cloud_enabled,
             "cloud_provider": str(cl.get("provider", "gemini")),
-            "cloud_model": str(cl.get("model", "") or "").strip() or DEFAULT_GEMINI_MODEL,
-            "cloud_connected": bool(
-                cl.get("enabled", False) and not sec.get("offline_mode", True) and self._cloud_key_saved
-            ),
+            "cloud_model": eff_model or DEFAULT_GEMINI_MODEL,
+            "cloud_model_source": model_source,
+            "cloud_connected": bool(cloud_enabled and not offline_mode and key_saved),
+            "cloud_status_state": cloud_state,
+            "cloud_last_error": last_err,
+            "cloud_startup_probe": self.cloud_brain.get_startup_probe(),
             "cloud_humor": str(cl.get("humor", "dry")),
             "cloud_user_title": str(cl.get("user_title", "sir")),
             "cloud_results_enabled": bool(cl.get("show_results_panel", False)),
             "cloud_live_web_enabled": bool(cl.get("live_web_enabled", True)),
-            "cloud_daily_cap": int(cl.get("daily_request_cap", 200)),
-            "cloud_daily_used": int(self._cloud_daily_used),
-            "cloud_key_saved": bool(self._cloud_key_saved),
+            "cloud_daily_cap": cap,
+            "cloud_daily_used": used,
+            "cloud_key_saved": key_saved,
             "map_tiles_enabled": bool(mp.get("tiles_enabled", False)),
             "place_search_enabled": bool(mp.get("place_search_enabled", False)),
             "stt_model": v.get("stt_model", "tiny.en"),
@@ -638,6 +733,14 @@ class AideBridge:
             "allowed_roots": [str(r) for r in self.path_guard.allowed_roots],
             "max_read_bytes": self.path_guard.max_read_bytes,
         }
+
+    def get_effective_config(self) -> dict[str, Any]:
+        """Return read-only effective config values with source attribution (never exposes secrets)."""
+        with self._config_lock:
+            return {
+                "precedence": config.CONFIG_PRECEDENCE,
+                "items": config.get_effective_config_report(self.cfg, getattr(self, "_cfg_sources", None)),
+            }
 
     def _refresh_cloud_key_saved(self) -> bool:
         return key_store.has_secret(key_store.GEMINI_API_KEY_NAME)
@@ -654,6 +757,7 @@ class AideBridge:
             }
         key_store.set_secret(key_store.GEMINI_API_KEY_NAME, clean)
         self._cloud_key_saved = True
+        self.cloud_brain.clear_last_error()
         self.audit.log_action(
             "cloud_key",
             key_store.GEMINI_API_KEY_NAME,
@@ -671,6 +775,7 @@ class AideBridge:
         """Delete stored Gemini API key from OS keyring."""
         key_store.delete_secret(key_store.GEMINI_API_KEY_NAME)
         self._cloud_key_saved = False
+        self.cloud_brain.clear_last_error()
         self.audit.log_action("cloud_key", key_store.GEMINI_API_KEY_NAME, "allowed", "cleared")
         return {
             "ok": True,
@@ -767,8 +872,9 @@ class AideBridge:
             payload["voices"] = self.voice.list_tts_voices()
         return payload
 
-    def test_voice_tts(self, text: str = "ORA offline voice check. Systems are ready.") -> dict[str, Any]:
-        clean = str(text or "").strip()[:300] or "ORA offline voice check. Systems are ready."
+    def test_voice_tts(self, text: str | None = None) -> dict[str, Any]:
+        default_msg = f"{self.assistant_name} offline voice check. Systems are ready."
+        clean = str(text or "").strip()[:300] or default_msg
         res = self.voice.test_tts(clean)
         res["diag"] = self.voice.diagnostics()
         return res
@@ -820,6 +926,12 @@ class AideBridge:
                 self._append_turn(self.assistant_name, res.output)
             elif kind == "close_all_apps":
                 res = self.brain.registry.execute("close_all_apps", {}, confirmed=True)
+                self._append_turn(self.assistant_name, res.output)
+            elif kind == "cloud_tool":
+                data = pending.get("data") or {}
+                t_name = str(data.get("tool", ""))
+                t_args = dict(data.get("args") or {})
+                res = self.brain.registry.execute(t_name, t_args, confirmed=True)
                 self._append_turn(self.assistant_name, res.output)
         return self._live_payload()
 
@@ -1011,7 +1123,7 @@ class AideBridge:
             ),
             "",
         )
-        use_title = str(title or "").strip() or block_title or str(latest.get("query") or "ORA Notes")
+        use_title = str(title or "").strip() or block_title or str(latest.get("query") or f"{self.assistant_name} Notes")
         use_ext = str(ext or ".txt").strip() or ".txt"
         body = format_cloud_result_as_document(
             title=use_title,
@@ -1019,6 +1131,7 @@ class AideBridge:
             spoken=str(latest.get("spoken") or ""),
             blocks=list(latest.get("blocks") or []),
             ext=use_ext,
+            assistant_name=self.assistant_name,
         )
         try:
             default_save = str(self.cfg.get("files", {}).get("default_save_folder") or "")
@@ -1164,6 +1277,7 @@ class AideBridge:
 
         with self._config_lock:
             self.cfg = config.save_override(section, field_name, clean_val)
+            _, self._cfg_sources = config.load_with_sources()
             self.brain.update_config(self.cfg)
             self.voice.update_config(self.cfg)
             if key == "offline_mode":

@@ -266,7 +266,7 @@ def test_close_app_graceful_then_confirm_force_kill(g1_env: dict, monkeypatch: p
     assert g1_env["confirm_prompts"] == []  # oral confirmation only, no popup confirm buttons
     assert brain.expects_followup is True
 
-    r2 = brain.handle("Hey AIDE, yes force close")
+    r2 = brain.handle("Hey Jarvis, yes force close")
     assert brain.expects_followup is False
     assert state["forced"] is True
     assert "Force closed Notepad" in r2

@@ -19,6 +19,31 @@
   let currentMoodFilter = "all";
   let lastMusicSeq = 0;
   let userMusicVolume = 0.8;
+  let assistantName = "Assistant";
+  let lastTtsDefault = "Offline voice check. Systems are ready.";
+
+  function applyAssistantBranding(name) {
+    const clean = String(name || "").trim() || "Assistant";
+    if (clean === assistantName && qs("brand-name-text") && qs("brand-name-text").textContent === clean) {
+      return;
+    }
+    assistantName = clean;
+    document.title = `${clean} — Local Personal Assistant`;
+    if (qs("brand-name-text")) qs("brand-name-text").textContent = clean;
+    if (qs("cmd-input")) {
+      qs("cmd-input").placeholder = `Ask ${clean}... e.g. 'open calculator', 'what time is it' (Ctrl+F1 to speak)`;
+    }
+    if (qs("ram-budget-label")) qs("ram-budget-label").textContent = `${clean} Budget`;
+    if (qs("vdiag-sens-prefix")) qs("vdiag-sens-prefix").textContent = `"${clean}" Wake Sensitivity`;
+    if (qs("set-wake-title")) qs("set-wake-title").textContent = `Offline Wake Word ("${clean}")`;
+    if (qs("set-speak-typed-desc")) qs("set-speak-typed-desc").textContent = `Also read ${clean}'s replies aloud when you type a command.`;
+    const ttsIn = qs("vdiag-tts-input");
+    const nextDefault = `${clean} offline voice check. Systems are ready.`;
+    if (ttsIn && (!ttsIn.value || ttsIn.value === lastTtsDefault)) {
+      ttsIn.value = nextDefault;
+    }
+    lastTtsDefault = nextDefault;
+  }
 
   function api() {
     return window.pywebview && window.pywebview.api;
@@ -61,13 +86,17 @@
     const list = qs("transcript-list");
     qs("transcript-count").textContent = `${items.length} turns`;
     if (!items.length) {
-      list.innerHTML = `<div class="transcript-empty">Say "ORA", press Ctrl+F1, or type a command above.</div>`;
+      list.innerHTML = "";
+      const empty = document.createElement("div");
+      empty.className = "transcript-empty";
+      empty.textContent = `Say "${assistantName}", press Ctrl+F1, or type a command above.`;
+      list.appendChild(empty);
       return;
     }
     list.innerHTML = "";
     items.forEach((turn) => {
       const div = document.createElement("div");
-      div.className = `turn-item ${turn.who === "AIDE" || turn.who === "ORA" ? "aide" : "you"}`;
+      div.className = `turn-item ${turn.who === "You" ? "you" : "aide"}`;
       const whoEl = document.createElement("div");
       whoEl.className = "turn-who";
       whoEl.textContent = `${turn.who} • ${turn.time}`;
@@ -125,11 +154,14 @@
     qs("ram-pct-text").textContent = `${Math.round(ram)}%`;
     qs("ram-gb-text").textContent = `${stats.ram_used_gb} / ${stats.ram_total_gb} GB`;
     qs("aide-ram-text").textContent = `${stats.aide_ram_mb} MB / 600 MB`;
-    qs("sidebar-ram-text").textContent = `ORA ${stats.aide_ram_mb} MB`;
+    qs("sidebar-ram-text").textContent = `${assistantName} ${stats.aide_ram_mb} MB`;
   }
 
   function applyLiveState(data) {
     if (!data) return;
+    if (data.settings && data.settings.assistant_name) {
+      applyAssistantBranding(data.settings.assistant_name);
+    }
     if (data.datetime) {
       qs("home-clock").textContent = data.datetime.time;
       qs("home-date").textContent = data.datetime.date;
@@ -182,7 +214,7 @@
       pill.querySelector(".dot").className = `dot ${offline ? "dot-ok" : "dot-warn"}`;
       qs("sidebar-offline-label").textContent = offline ? "Offline Locked" : "Tiles Permitted";
       qs("wake-status-chip").textContent = data.settings.wake_word_enabled
-        ? 'Wake: "ORA" • Ctrl+F1'
+        ? `Wake: "${assistantName}" • Ctrl+F1`
         : "Wake: Off • Ctrl+F1";
       if (qs("live-mode-btn")) {
         const liveOn = Boolean(data.settings.live_mode_enabled);
@@ -217,32 +249,49 @@
       }
       if (qs("home-cloud-chip")) {
         const chip = qs("home-cloud-chip");
-        const hasKey = Boolean(data.settings.cloud_key_saved);
-        const cOn = Boolean(data.settings.cloud_enabled);
-        const connected = Boolean(data.settings.cloud_connected);
+        const used = Number(data.settings.cloud_daily_used ?? 0);
+        const cap = Number(data.settings.cloud_daily_cap ?? 200);
+        const state = data.settings.cloud_status_state || (data.settings.cloud_connected ? "connected" : "disabled");
+        const lastErr = data.settings.cloud_last_error;
         chip.classList.remove("chip-ok", "chip-warn");
-        if (connected) {
-          chip.textContent = "Gemini: Connected";
+        if (state === "connected") {
+          chip.textContent = `Gemini: Connected (${used}/${cap})`;
           chip.classList.add("chip-ok");
-        } else if (cOn && offline) {
-          chip.textContent = "Gemini: Offline Mode";
+        } else if (state === "quota_low") {
+          chip.textContent = `Gemini: Quota Low (${used}/${cap})`;
           chip.classList.add("chip-warn");
-        } else if (cOn && !hasKey) {
-          chip.textContent = "Gemini: No Key";
+        } else if (state === "quota_reached") {
+          chip.textContent = `Gemini: Quota Full (${used}/${cap})`;
+          chip.classList.add("chip-warn");
+        } else if (state === "error") {
+          const cat = lastErr && lastErr.category ? lastErr.category : "error";
+          chip.textContent = `Gemini: Error (${cat}) • ${used}/${cap}`;
+          chip.classList.add("chip-warn");
+        } else if (state === "offline_mode") {
+          chip.textContent = `Gemini: Offline Mode (${used}/${cap})`;
+          chip.classList.add("chip-warn");
+        } else if (state === "key_missing") {
+          chip.textContent = `Gemini: Key Missing (${used}/${cap})`;
           chip.classList.add("chip-warn");
         } else {
-          chip.textContent = "Gemini: Off";
+          chip.textContent = `Gemini: Off (${used}/${cap})`;
         }
       }
       if (qs("cloud-ready-status")) {
         const hasKey = Boolean(data.settings.cloud_key_saved);
         const cOn = Boolean(data.settings.cloud_enabled);
-        const mdl = data.settings.cloud_model || "gemini-3.5-flash-lite";
+        const mdl = data.settings.cloud_model || "gemini-3.8-flash";
+        const mdlSrc = data.settings.cloud_model_source || "default";
+        const state = data.settings.cloud_status_state || "disabled";
+        const lastErr = data.settings.cloud_last_error;
         let statusLine = "";
-        if (!cOn) statusLine = "Cloud Brain is OFF (toggle ON above or save your API key).";
+        if (!cOn) statusLine = `Cloud Brain is OFF (model: ${mdl}, source: ${mdlSrc}).`;
         else if (offline) statusLine = "Action needed: Turn Offline Mode OFF so Gemini can connect.";
         else if (!hasKey) statusLine = "Action needed: Paste your Gemini API key and click Save.";
-        else statusLine = `Connected — Gemini (${mdl}) is active.`;
+        else if (state === "quota_reached") statusLine = "Daily request limit reached; offline Tier 0 fallback active.";
+        else if (state === "error" && lastErr) statusLine = `Last cloud error [${lastErr.category}]: ${lastErr.message}`;
+        else if (state === "quota_low") statusLine = `Connected — Gemini (${mdl}, from ${mdlSrc}) • Quota running low.`;
+        else statusLine = `Connected — Gemini (${mdl}, from ${mdlSrc}) is active.`;
         qs("cloud-ready-status").textContent = statusLine;
       }
       if (qs("cloud-usage-chip")) {
@@ -472,19 +521,27 @@
 
   async function loadSettingsInfo() {
     if (!api()) return;
-    const data = await api().poll_live_state();
     const box = qs("settings-info-kv");
     box.innerHTML = "";
-    const s = data.settings || {};
-    const rows = [
-      ["Speech-to-Text Model", `${s.stt_model || "tiny.en"} (CPU, offline)`],
-      ["Allowed Folders", (s.allowed_roots || []).join(", ")],
-      ["Max File Read Size", `${s.max_read_bytes || 65536} bytes`],
-      ["Map Place Search", "Off (disabled by default)"],
-      ["Cloud Brain", s.cloud_enabled ? `${s.cloud_provider || "gemini"} (${s.cloud_model || "model unset"})` : "Disabled"],
-      ["Cloud API Key", s.cloud_key_saved ? "key saved: yes" : "key saved: no"],
-      ["Email & Music v0.1", "Disabled (intact)"],
-    ];
+    const rows = [];
+    if (api().get_effective_config) {
+      const eff = await api().get_effective_config();
+      rows.push(["Config Precedence", eff.precedence || "settings.json > config.toml > defaults"]);
+      (eff.items || []).forEach((item) => {
+        const val = Array.isArray(item.value) ? item.value.join(", ") || "(empty)" : String(item.value ?? "");
+        rows.push([item.key, `${val}  [source: ${item.source}]`]);
+      });
+    } else {
+      const data = await api().poll_live_state();
+      const s = data.settings || {};
+      rows.push(
+        ["Speech-to-Text Model", `${s.stt_model || "small"} (offline)`],
+        ["Allowed Folders", (s.allowed_roots || []).join(", ")],
+        ["Max File Read Size", `${s.max_read_bytes || 65536} bytes`],
+        ["Cloud Brain", s.cloud_enabled ? `${s.cloud_provider || "gemini"} (${s.cloud_model || "unset"})` : "Disabled"],
+        ["Cloud API Key", s.cloud_key_saved ? "key saved: yes" : "key saved: no"],
+      );
+    }
     rows.forEach(([k, v]) => {
       const kEl = document.createElement("div");
       kEl.className = "detail-k";

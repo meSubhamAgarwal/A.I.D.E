@@ -59,7 +59,7 @@ def _fetch_json(
     host = urllib.parse.urlparse(url).hostname or ""
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "AIDE-ORA/1.0", "Accept": "application/json"},
+        headers={"User-Agent": "AIDE-Assistant/1.0", "Accept": "application/json"},
     )
     ctx = request_scope(host) if request_scope is not None else contextlib.nullcontext()
     with ctx:

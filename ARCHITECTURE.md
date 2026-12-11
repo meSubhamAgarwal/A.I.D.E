@@ -1,6 +1,6 @@
-# AIDE / ORA Architecture Guide
+# AIDE / Jarvis Architecture Guide
 
-This document provides a complete technical map of the **AIDE / ORA** codebase (`aide/`, `tests/`, `tools/`, `_audit/`) so engineers and AI reviewers can understand the full design without guessing.
+This document provides a complete technical map of the **AIDE / Jarvis** codebase (`aide/`, `tests/`, `tools/`, `_audit/`) so engineers and AI reviewers can understand the full design without guessing. Assistive branding is configured in one place (`name = "Jarvis"` in `config.toml`).
 
 ---
 
@@ -10,7 +10,8 @@ AIDE runs as a single local desktop process (`python -m aide` -> `aide/__main__.
 - **Frontend UI:** Local `pywebview` (Edge WebView2) window served from an in-process loopback HTTP server (`127.0.0.1:<ephemeral_port>`) with a strict Content-Security-Policy (`default-src 'self'`).
 - **IPC Bridge:** `AideBridge` (`aide/app.py`) exposes validated methods to `aide/ui/app.js`, serialized cleanly with a re-entrant Brain lock and background worker threads.
 - **Persistence:**
-  - Static defaults: `config.toml`; personal folder/model paths: `config.yaml` (gitignored; template in `config.example.yaml`)
+  - **Explicit Precedence:** `data/settings.json` > `config.toml` (+ `config.yaml` paths) > built-in `DEFAULTS` (`aide/config.py`), exposed read-only via `AideBridge.get_effective_config()`.
+  - Static defaults: `config.toml` (`cloud.model = "gemini-3.8-flash"`, blank falls back to `DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"`); personal folder/model paths: `config.yaml` (gitignored; template in `config.example.yaml`)
   - Runtime UI toggles: `data/settings.json`
   - SQLite database (`data/aide.db`): audit log (`audit_events`), alarms/timers, calendar events, and daily Cloud Brain quota counter.
   - Sensitive API keys & credentials: `.env` (`GEMINI_API_KEY`, `GROQ_API_KEY`, `AIDE_EMAIL_ADDRESS`, `AIDE_EMAIL_PASSWORD`; template in `.env.example`) with Windows Credential Manager fallback (`aide/security/secrets.py`)
@@ -47,7 +48,7 @@ Every typed or spoken user utterance flows through `Brain.handle_text(text)` und
 
 ## 3. Voice & Audio Pipeline (`aide/services/voice_engine.py`, `aide/services/tts_engine.py`)
 
-- **Wake Word Detection:** Continuous `sounddevice.InputStream` (resampled from native device rate to 16 kHz) feeding Vosk (`vosk-model-small-en-us-0.15`) with a constrained wake phrase grammar and an `onset_ring` pre-roll buffer so words spoken immediately after `"ORA"` are not clipped.
+- **Wake Word Detection:** Continuous `sounddevice.InputStream` (resampled from native device rate to 16 kHz) feeding Vosk (`vosk-model-small-en-us-0.15`) with a constrained wake phrase grammar (configured in `config.toml`) and an `onset_ring` pre-roll buffer so words spoken immediately after the wake phrase are not clipped.
 - **Echo Suppression:** Suppresses wake false triggers while TTS audio is playing on speakers.
 - **STT (`faster-whisper`):** Lazy-loaded under a serialization lock; defaults to `small` with `stt_device = "auto"` (uses GTX 1650 CUDA `int8_float16` when available via bundled `nvidia-*-cu12` DLLs, falling back to CPU `int8`), and auto-unloads after idle timeout (`stt_idle_unload_sec`).
 - **TTS (`TTSEngine`):** Kokoro-82M ONNX (`kokoro:bm_george`) with startup RAM-cached `CANONICAL_ACKS` (`< 4 MB`) -> sentence-pipelined Piper TTS -> `pyttsx3` fallback, bounded queue (16), and idle unload.
