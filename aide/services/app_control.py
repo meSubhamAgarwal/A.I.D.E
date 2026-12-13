@@ -141,13 +141,21 @@ def _norm_slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+_INTERNAL_CHILD_PREFIXES = ("piper", "espeak")
+
+
 def _aide_protected_pids() -> set[int]:
-    """Return AIDE's own PID, entire parent chain, and all child processes."""
+    """Return AIDE's own PID, entire parent chain, and internal runtime/helper children (not launched user apps)."""
     pids = {os.getpid()}
     try:
         cur = psutil.Process(os.getpid())
         for child in cur.children(recursive=True):
-            pids.add(child.pid)
+            try:
+                cname = (child.name() or "").lower()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                cname = ""
+            if cname in PROTECTED_PROCESS_NAMES or cname.startswith(_INTERNAL_CHILD_PREFIXES):
+                pids.add(child.pid)
         for parent in cur.parents():
             pids.add(parent.pid)
     except Exception:

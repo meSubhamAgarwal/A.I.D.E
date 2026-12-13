@@ -800,6 +800,87 @@ def test_bridge_transcript_seq_advances_past_40_turns(monkeypatch: pytest.Monkey
         bridge.audit.close()
 
 
+def test_group3_aide_launched_chrome_child_process_not_protected_and_batch_close(
+    g1_env: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: Chrome spawned under AIDE's PID must not be skipped by _aide_protected_pids when closing."""
+    import types
+    import psutil
+    from aide.services import app_control
+
+    brain: Brain = g1_env["brain"]
+    app_index: AppIndex = g1_env["app_index"]
+    app_ctrl: AppController = g1_env["app_ctrl"]
+
+    calc = IndexedApp("app-calc", "Calculator", "exe", r"C:\Windows\System32\calc.exe", r"C:\Windows\System32\calc.exe", ["calc", "calculator"])
+    chrome = IndexedApp("app-chrome", "Google Chrome", "lnk", r"C:\Chrome.lnk", r"C:\Program Files\Google\Chrome\Application\chrome.exe", ["chrome", "google chrome"])
+    app_index._apps = [calc, chrome]  # noqa: SLF001
+
+    # Simulate Chrome running as a direct child of AIDE (plus WebView2 internal child that MUST stay protected)
+    fake_children = [
+        types.SimpleNamespace(pid=99001, name=lambda: "chrome.exe"),
+        types.SimpleNamespace(pid=99002, name=lambda: "msedgewebview2.exe"),
+    ]
+    proc_names = {99001: "chrome.exe", 99002: "msedgewebview2.exe", 99003: "CalculatorApp.exe"}
+
+    def fake_process(pid=None):
+        if pid is None or pid in proc_names:
+            nm = proc_names.get(pid, "python.exe")
+            return types.SimpleNamespace(
+                name=lambda n=nm: n,
+                children=lambda recursive=True: fake_children,
+                parents=lambda: [],
+            )
+        return types.SimpleNamespace(
+            name=lambda: "python.exe",
+            children=lambda recursive=True: fake_children,
+            parents=lambda: [],
+        )
+
+    monkeypatch.setattr(psutil, "Process", fake_process)
+
+    prot = app_control._aide_protected_pids()  # noqa: SLF001
+    assert 99002 in prot  # Internal WebView2 child remains protected
+    assert 99001 not in prot  # Launched user browser chrome.exe is NOT protected!
+
+    # Verify find_running_indexed finds BOTH Chrome (child PID 99001) and Calculator (99003) and batch close closes both
+    fake_procs = [
+        types.SimpleNamespace(info={"pid": 99001, "name": "chrome.exe"}),
+        types.SimpleNamespace(info={"pid": 99002, "name": "msedgewebview2.exe"}),
+        types.SimpleNamespace(info={"pid": 99003, "name": "CalculatorApp.exe"}),
+    ]
+    monkeypatch.setattr(psutil, "process_iter", lambda attrs=None: fake_procs)
+    posted_hwnds: list[int] = []
+    monkeypatch.setattr(
+        app_control,
+        "_enum_visible_windows_raw",
+        lambda: [] if posted_hwnds else [
+            {"hwnd": 111, "pid": 99001, "title": "New Tab - Google Chrome"},
+            {"hwnd": 222, "pid": 99003, "title": "Calculator"},
+        ],
+    )
+    monkeypatch.setattr(app_control, "_is_window_cloaked", lambda hwnd: False)
+    monkeypatch.setattr(
+        app_control,
+        "_post_wm_close_hwnds",
+        lambda hwnds: posted_hwnds.extend(hwnds) or len(hwnds),
+    )
+    # After WM_CLOSE, pretend both PIDs & windows exited cleanly
+    monkeypatch.setattr(psutil, "pid_exists", lambda pid: False if posted_hwnds else True)
+
+    chrome_matches = app_ctrl.find_running_indexed("Google Chrome")
+    assert len(chrome_matches) == 1
+    assert chrome_matches[0]["app"].name == "Google Chrome"
+    assert 99001 in chrome_matches[0]["pids"]
+
+    res = brain.handle("close chrome and calculator")
+    assert "Google Chrome" in res
+    assert "Calculator" in res
+    assert "not currently running" not in res.lower()
+    assert set(posted_hwnds) == {111, 222}
+
+
+
 
 
 

@@ -321,15 +321,22 @@ class AppIndex:
             return False, f"I couldn't find '{query}' in your indexed Start Menu apps.", None
 
         try:
+            popen_kw: dict[str, Any] = {"shell": False}
+            if os.name == "nt":
+                popen_kw["creationflags"] = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                )
+                popen_kw["close_fds"] = True
             if app.launch_kind == "lnk":
                 os.startfile(app.launch_path)
             elif app.launch_kind == "uwp":
                 subprocess.Popen(
                     ["explorer.exe", f"shell:AppsFolder\\{app.launch_path}"],
-                    shell=False,
+                    **popen_kw,
                 )
             else:
-                subprocess.Popen([app.launch_path], shell=False)
+                subprocess.Popen([app.launch_path], **popen_kw)
             self._audit.log_action("launch_app", app.name, "allowed", app.launch_path)
             return True, f"Opening {app.name}.", app
         except Exception as exc:

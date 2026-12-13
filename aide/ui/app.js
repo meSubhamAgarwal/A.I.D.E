@@ -169,14 +169,17 @@
     }
     if (data.stats) updateGauges(data.stats);
 
-    const vState = data.cloud_pending && (data.voice_state || "idle") === "idle"
-      ? "thinking"
-      : (data.voice_state || "idle");
+    const micMuted = Boolean(data.settings && data.settings.mic_muted);
+    const vState = micMuted
+      ? "muted"
+      : (data.cloud_pending && (data.voice_state || "idle") === "idle"
+          ? "thinking"
+          : (data.voice_state || "idle"));
     const vLevel = Number(data.mic_level) || 0;
     qs("brain-state-label").textContent = vState.toUpperCase();
     const dot = qs("brain-state-dot");
     dot.className = `pulse-dot ${vState}`;
-    if (brainCanvas) brainCanvas.setState(vState, vLevel);
+    if (brainCanvas) brainCanvas.setState(vState === "muted" ? "idle" : vState, vLevel);
 
     // Audio ducking: lower background music while listening/thinking/speaking, restore when idle
     const audio = audioEl();
@@ -213,15 +216,30 @@
       const pill = qs("sidebar-offline-pill");
       pill.querySelector(".dot").className = `dot ${offline ? "dot-ok" : "dot-warn"}`;
       qs("sidebar-offline-label").textContent = offline ? "Offline Locked" : "Tiles Permitted";
-      qs("wake-status-chip").textContent = data.settings.wake_word_enabled
-        ? `Wake: "${assistantName}" • Ctrl+F1`
-        : "Wake: Off • Ctrl+F1";
+      qs("wake-status-chip").textContent = micMuted
+        ? "Mic: MUTED"
+        : (data.settings.wake_word_enabled
+            ? `Wake: "${assistantName}" • Ctrl+F1`
+            : "Wake: Off • Ctrl+F1");
+      if (qs("mute-badge-chip")) {
+        qs("mute-badge-chip").classList.toggle("hidden", !micMuted);
+      }
+      if (qs("mute-mic-btn")) {
+        qs("mute-mic-btn").classList.toggle("mute-active", micMuted);
+        if (qs("mute-mic-btn-label")) {
+          qs("mute-mic-btn-label").textContent = micMuted ? "Muted" : "Mute Mic";
+        }
+      }
       if (qs("live-mode-btn")) {
-        const liveOn = Boolean(data.settings.live_mode_enabled);
+        const liveOn = Boolean(data.settings.live_mode_enabled) && !micMuted;
         qs("live-mode-btn").classList.toggle("live-active", liveOn);
+        qs("live-mode-btn").disabled = micMuted;
         if (qs("live-mode-btn-label")) {
           qs("live-mode-btn-label").textContent = liveOn ? "Live • On" : "Live Talk";
         }
+      }
+      if (qs("ptt-btn")) {
+        qs("ptt-btn").disabled = micMuted;
       }
 
       qs("sec-offline-toggle").checked = offline;
@@ -1008,6 +1026,13 @@
       qs("live-mode-btn").addEventListener("click", async () => {
         if (!api() || !api().toggle_live_mode) return;
         const res = await api().toggle_live_mode();
+        applyLiveState(res);
+      });
+    }
+    if (qs("mute-mic-btn")) {
+      qs("mute-mic-btn").addEventListener("click", async () => {
+        if (!api() || !api().toggle_force_mute) return;
+        const res = await api().toggle_force_mute();
         applyLiveState(res);
       });
     }

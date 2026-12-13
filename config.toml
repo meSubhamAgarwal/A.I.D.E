@@ -14,11 +14,13 @@ host = "http://localhost:11434"
 [cloud]                                # Optional Cloud Brain fallback when offline Tier 0 misses (off by default)
 enabled = false
 provider = "gemini"
-model = "gemini-3.8-flash"             # Current recommended Flash model (empty falls back to DEFAULT_GEMINI_MODEL)
+model = "gemini-3.8-flash"             # Fallback default model (empty uses DEFAULT_GEMINI_MODEL)
 router_model = "gemini-3.5-flash-lite" # Light model for routing, small talk, & quick tool calls
-strong_model = "gemini-3.8-flash"      # Stronger model for planning, research, & comparisons
-cache_ttl_sec = 120                    # Short-TTL cache (seconds) for identical read-only queries
+strong_model = "gemini-3.6-flash"      # Stronger model for planning, research, & comparisons
+cache_ttl_sec = 120                    # Short-TTL cache (seconds) for identical factual queries
 timeout_sec = 20
+strong_timeout_sec = 30                # Longer timeout (s) for strong tier planning/comparison calls
+probe_timeout_sec = 4                  # Short non-blocking startup probe timeout (s)
 daily_request_cap = 200
 max_output_tokens = 2048
 user_title = "sir"

@@ -56,8 +56,10 @@ class Brain:
         cloud_status_fn: Callable[[], tuple[bool, str]] | None = None,
         cloud_quota_reached_fn: Callable[[], bool] | None = None,
         is_music_active_fn: Callable[[], bool] | None = None,
+        current_music_title_fn: Callable[[], str] | None = None,
         latest_draft_fn: Callable[[], dict[str, Any] | None] | None = None,
         on_live_mode: Callable[[bool], None] | None = None,
+        on_force_mute: Callable[[bool], None] | None = None,
     ) -> None:
         self._cfg = cfg
         self._assistant_name = str((cfg or {}).get("name") or "Jarvis").strip() or "Jarvis"
@@ -77,10 +79,13 @@ class Brain:
         self._cloud_status_fn = cloud_status_fn
         self._cloud_quota_reached_fn = cloud_quota_reached_fn
         self._is_music_active_fn = is_music_active_fn
+        self._current_music_title_fn = current_music_title_fn
         self._latest_draft_fn = latest_draft_fn
         self._on_live_mode = on_live_mode or (lambda _on: None)
+        self._on_force_mute = on_force_mute
         self._latest_draft: dict[str, Any] | None = None
         self._music_active_local = False
+        self._current_track_local = ""
 
         self._lock = threading.RLock()
         self.memory = ContextMemory(max_turns=8)
@@ -635,6 +640,14 @@ class Brain:
         self._audit.log_action("alarm_add", a["label"], "allowed", a["time_hm"])
         return f"Alarm '{a['label']}' set for {a['time_hm']}."
 
+    @staticmethod
+    def _norm_track_key(name: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9]+", (name or "").lower()))
+
+    def _current_track_name(self) -> str:
+        ext = str(self._current_music_title_fn() or "").strip() if self._current_music_title_fn is not None else ""
+        return ext or self._current_track_local
+
     def _tool_play_music(self, query: str) -> str:
         if self._music is None:
             return "Local music library is unavailable."
@@ -644,6 +657,9 @@ class Brain:
             lib = self._music.list_library()
             if lib["tracks"]:
                 self._music_active_local = True
+                self.keep_conversation_open = False
+                first_t = lib["tracks"][0]
+                self._current_track_local = str(first_t.get("title") or first_t.get("filename") or "")
                 self._on_music_command("play_queue", lib["tracks"], "all")
                 self._audit.log_action("music_play_all", "all", "allowed", f"tracks={len(lib['tracks'])}")
                 return f"Playing {len(lib['tracks'])} songs from your Music library."
@@ -659,12 +675,16 @@ class Brain:
             picked_title = picked.get("title") or picked.get("full_title") or picked.get("filename", "Track")
             self.memory.set_entity("track", picked_title)
             self._music_active_local = True
+            self._current_track_local = str(picked_title)
+            self.keep_conversation_open = False
             self._on_music_command("play_queue", rotated, "random")
             self._audit.log_action("music_play_random", picked_title, "allowed", f"tracks={len(rotated)}")
             return f"Playing random track: {picked_title}."
         mood_name, mood_tracks = self._music.match_mood(q)
         if mood_name and mood_tracks:
             self._music_active_local = True
+            self._current_track_local = mood_tracks[0].short_title
+            self.keep_conversation_open = False
             self._on_music_command("play_queue", [t.to_dict() for t in mood_tracks], mood_name)
             self._audit.log_action("music_play_mood", mood_name, "allowed", f"tracks={len(mood_tracks)}")
             return f"Playing {len(mood_tracks)} songs from your {mood_name} folder."
@@ -672,8 +692,21 @@ class Brain:
             return f"Your {mood_name} mood folder has no audio files yet."
         tr = self._music.match_track(q)
         if tr is not None:
+            if self._is_music_active():
+                cur_key = self._norm_track_key(self._current_track_name())
+                cand_keys = {
+                    self._norm_track_key(tr.short_title),
+                    self._norm_track_key(tr.title),
+                    self._norm_track_key(pathlib.Path(tr.filename).stem),
+                } - {""}
+                if cur_key and (cur_key in cand_keys or any(cur_key in ck or ck in cur_key for ck in cand_keys)):
+                    self.keep_conversation_open = False
+                    self._audit.log_action("music_play_track", tr.short_title, "noop", "already playing")
+                    return f"{tr.short_title} is already playing."
             self.memory.set_entity("track", tr.short_title)
             self._music_active_local = True
+            self._current_track_local = tr.short_title
+            self.keep_conversation_open = False
             self._on_music_command("play_queue", [tr.to_dict()], tr.mood)
             self._audit.log_action("music_play_track", tr.short_title, "allowed", tr.mood)
             return f"Playing {tr.short_title}."
@@ -682,6 +715,7 @@ class Brain:
     def _tool_music_control(self, action: str) -> str:
         if action == "stop":
             self._music_active_local = False
+            self._current_track_local = ""
         elif action in ("resume", "next", "prev", "forward", "rewind"):
             self._music_active_local = True
         self._on_music_command(action, [], "")
@@ -1389,10 +1423,37 @@ class Brain:
                 return f"Yes, {title}. Cloud Brain is enabled."
             return f"No, {title}. Cloud Brain is not connected."
 
+        if re.match(
+            rf"^(?:please\s+|(?:hey\s+|okay\s+|ok\s+)?{nm_re}\s+)?"
+            rf"(?:force\s+mute(?:\s+(?:the\s+)?(?:mic|microphone|yourself))?|"
+            rf"mute\s+(?:the\s+)?(?:mic|microphone|yourself)|"
+            rf"(?:turn\s+off|disable)\s+(?:the\s+)?(?:mic|microphone)|"
+            rf"stop\s+listening)\b",
+            norm_conv,
+        ):
+            self.keep_conversation_open = False
+            self._on_live_mode(False)
+            if self._on_force_mute is not None:
+                self._on_force_mute(True)
+            self.last_route = "force_mute"
+            self.last_should_speak = False
+            return "Microphone force-muted, sir."
+
+        if re.match(
+            rf"^(?:please\s+|(?:hey\s+|okay\s+|ok\s+)?{nm_re}\s+)?"
+            rf"(?:unmute(?:\s+(?:the\s+)?(?:mic|microphone|yourself))?|"
+            rf"(?:turn\s+on|enable)\s+(?:the\s+)?(?:mic|microphone))\b",
+            norm_conv,
+        ):
+            if self._on_force_mute is not None:
+                self._on_force_mute(False)
+            self.last_route = "force_unmute"
+            return "Microphone unmuted, sir."
+
         if (
             norm_conv in {"quiet", "shh", "shhh", "silence", "hush"}
             or re.match(
-                rf"^(?:please\s+|(?:hey\s+|okay\s+|ok\s+)?{nm_re}\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|stop\s+(?:talking|speaking|listening)|quiet\s+please|mute\s+yourself)\b",
+                rf"^(?:please\s+|(?:hey\s+|okay\s+|ok\s+)?{nm_re}\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|stop\s+(?:talking|speaking)|quiet\s+please)\b",
                 norm_conv,
             )
         ):

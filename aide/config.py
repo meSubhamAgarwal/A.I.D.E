@@ -25,6 +25,7 @@ YAML_CONFIG_PATH = ROOT / "config.yaml"
 
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_ROUTER_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_STRONG_GEMINI_MODEL = "gemini-3.6-flash"
 CONFIG_PRECEDENCE = "settings.json > config.toml > defaults"
 RUNTIME_LOG_MAX_BYTES = 1_048_576
 RUNTIME_LOG_BACKUPS = 3
@@ -49,9 +50,11 @@ DEFAULTS: dict[str, Any] = {
         "provider": "gemini",
         "model": "",
         "router_model": DEFAULT_ROUTER_GEMINI_MODEL,
-        "strong_model": "",
+        "strong_model": DEFAULT_STRONG_GEMINI_MODEL,
         "cache_ttl_sec": 120,
         "timeout_sec": 20,
+        "strong_timeout_sec": 30,
+        "probe_timeout_sec": 4,
         "daily_request_cap": 200,
         "max_output_tokens": 2048,
         "user_title": "sir",
@@ -283,7 +286,8 @@ def resolve_cloud_model_for_tier(
         strong = str(cl.get("strong_model", "") or "").strip()
         if strong:
             return strong, (sources or {}).get("cloud.strong_model", "config.toml")
-        return resolve_cloud_model(cfg, sources)
+        base_model, base_src = resolve_cloud_model(cfg, sources)
+        return base_model or DEFAULT_STRONG_GEMINI_MODEL, base_src
     router = str(cl.get("router_model", "") or "").strip()
     if router:
         return router, (sources or {}).get("cloud.router_model", "config.toml")

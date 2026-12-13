@@ -358,5 +358,261 @@ def test_ora_wake_chimes_followup_window_and_ctrl_f1_hotkey(
         assert hk.active is False
 
 
+def test_group2_wake_word_partial_ignored_and_music_guards(
+    monkeypatch: pytest.MonkeyPatch,
+    safe_sandbox: pathlib.Path,
+) -> None:
+    import json
+    from aide.services.voice_engine import _SileroStreamVAD
+
+    cfg = config.load()
+    music_playing = {"active": False}
+    engine = VoiceEngine(
+        config.ROOT,
+        cfg,
+        log_path=safe_sandbox / "voice.log",
+        is_music_active_fn=lambda: music_playing["active"],
+    )
+
+    # 1. Partial-only Vosk matches are ALWAYS ignored
+    partial_json = json.dumps({"partial": "hey jarvis"})
+    assert engine._check_wake_phrase(partial_json, is_partial=True) is False
+    # Even text JSON marked is_partial=True must be rejected
+    assert engine._check_wake_phrase(
+        json.dumps({"text": "hey jarvis", "result": [{"word": "hey", "conf": 0.99}]}),
+        is_partial=True,
+    ) is False
+
+    # 2. Music playing requires higher confidence & real word scores
+    music_playing["active"] = True
+    engine._last_wake_ts = 0.0
+    assert engine._check_wake_phrase(json.dumps({"text": "hey jarvis"})) is False  # no word scores
+    assert engine._check_wake_phrase(
+        json.dumps({"text": "hey jarvis", "result": [{"word": "hey", "conf": 0.70}, {"word": "jarvis", "conf": 0.70}]})
+    ) is False
+    assert engine._check_wake_phrase(
+        json.dumps({"text": "hey jarvis", "result": [{"word": "hey", "conf": 0.92}, {"word": "jarvis", "conf": 0.90}]})
+    ) is True
+
+    # 3. Minimum duration (>= 450 ms) & leading wake-phrase verification when music is active
+    monkeypatch.setattr(engine, "_play_chime", lambda _k: None)
+    monkeypatch.setattr(
+        _SileroStreamVAD,
+        "prob",
+        lambda _self, _chunk: 0.95 if float(np.sqrt(np.mean(_chunk ** 2))) >= 0.01 else 0.01,
+    )
+    stt_calls: list[int] = []
+    fake_text = {"val": "How about the credit?"}
+
+    class FakeSTT:
+        def transcribe(self, audio, **kwargs):
+            stt_calls.append(len(audio))
+            return [SimpleNamespace(text=fake_text["val"], avg_logprob=-0.2, no_speech_prob=0.1, compression_ratio=1.1)], None
+
+    monkeypatch.setattr(engine, "_ensure_stt", lambda: FakeSTT())
+
+    # 3a. Too short (< 450 ms: 5 speech chunks = 320 ms) -> dropped BEFORE STT!
+    def _tone(n_chunks: int) -> np.ndarray:
+        n_samp = BLOCK * n_chunks
+        return (np.sin(2.0 * np.pi * 300.0 * np.arange(n_samp, dtype=np.float32) / SR) * 0.2).astype(np.float32)
+
+    q_short: queue.Queue[np.ndarray] = queue.Queue()
+    _push_chunks(q_short, _tone(5))
+    _push_chunks(q_short, np.zeros(BLOCK * 20, dtype=np.float32))
+    assert engine._capture_and_transcribe(q_short, strip_wake=True, source="wake") == ""
+    assert len(stt_calls) == 0
+
+    # 3b. Long enough (9 speech chunks = 576 ms), but transcript doesn't start with wake phrase -> dropped!
+    q_non_wake: queue.Queue[np.ndarray] = queue.Queue()
+    _push_chunks(q_non_wake, _tone(9))
+    _push_chunks(q_non_wake, np.zeros(BLOCK * 20, dtype=np.float32))
+    assert engine._capture_and_transcribe(q_non_wake, strip_wake=True, source="wake") == ""
+    assert len(stt_calls) == 1
+
+    # 3c. Long enough AND starts with wake phrase -> passes and strips prefix!
+    fake_text["val"] = "Hey Jarvis, pause music"
+    q_valid: queue.Queue[np.ndarray] = queue.Queue()
+    _push_chunks(q_valid, _tone(9))
+    _push_chunks(q_valid, np.zeros(BLOCK * 20, dtype=np.float32))
+    out = engine._capture_and_transcribe(q_valid, strip_wake=True, source="wake")
+    assert out == "pause music"
+
+
+def test_group2_play_music_noop_and_no_followup_window(
+    monkeypatch: pytest.MonkeyPatch,
+    safe_sandbox: pathlib.Path,
+) -> None:
+    import keyring as kr
+    from aide.app import AideBridge
+
+    music_dir = safe_sandbox / "Music"
+    music_dir.mkdir()
+    (music_dir / "Alpha Song.mp3").write_bytes(b"ID3ALPHA")
+    (music_dir / "Beta Track.mp3").write_bytes(b"ID3BETA")
+
+    kr_store: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", safe_sandbox / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", safe_sandbox / "settings.json")
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", safe_sandbox / "runtime.log")
+
+    cfg = config.load()
+    cfg["music"]["library_root"] = str(music_dir)
+    monkeypatch.setattr(config, "load", lambda: cfg)
+
+    bridge = AideBridge()
+    try:
+        say_calls: list[dict[str, object]] = []
+        opened_followup = {"n": 0}
+        monkeypatch.setattr(
+            bridge.voice,
+            "say",
+            lambda txt, **kw: say_calls.append({"txt": txt, **kw}),
+        )
+        monkeypatch.setattr(
+            bridge.voice,
+            "open_followup_window",
+            lambda: opened_followup.__setitem__("n", opened_followup["n"] + 1),
+        )
+
+        # 1. play_music via voice transcript starts song AND does NOT open follow-up window
+        bridge._on_voice_transcript("play Alpha Song")  # noqa: SLF001
+        assert say_calls and say_calls[-1]["conv_window"] is False
+        assert opened_followup["n"] == 0
+        assert bridge._now_playing["playing"] is True  # noqa: SLF001
+
+        # 2. Cloud play_music result also suppresses conv_window
+        bridge._on_cloud_result(  # noqa: SLF001
+            {
+                "spoken": "Playing Beta Track.",
+                "blocks": [],
+                "speak": True,
+                "tools_used": [{"name": "play_music", "ok": True}],
+            }
+        )
+        assert say_calls[-1]["conv_window"] is False
+
+        # 3. play_music when requested track is ALREADY playing is a strict no-op
+        bridge.report_music_state("Alpha Song", "general", True)
+        cmds_before = bridge._music_seq  # noqa: SLF001
+        noop_reply = bridge.brain.handle("play alpha song")
+        assert "already playing" in noop_reply.lower()
+        assert bridge._music_seq == cmds_before  # noqa: SLF001
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
+def test_group2_force_mute_stream_blocks_all_and_ui_badge(
+    monkeypatch: pytest.MonkeyPatch,
+    safe_sandbox: pathlib.Path,
+) -> None:
+    import json
+    import sys
+    import time as _time
+    from types import ModuleType
+    import keyring as kr
+    from aide.app import AideBridge
+
+    kr_store: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", safe_sandbox / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", safe_sandbox / "settings.json")
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", safe_sandbox / "runtime.log")
+
+    bridge = AideBridge()
+    try:
+        # 1. Verify UI HTML includes Mute button next to Live Talk + clear MUTED badge
+        html_txt = (config.ROOT / "aide" / "ui" / "index.html").read_text(encoding="utf-8")
+        assert 'id="mute-mic-btn"' in html_txt
+        assert 'id="mute-badge-chip"' in html_txt
+        assert ">MUTED<" in html_txt
+
+        # 2. Mock sounddevice/vosk to observe real stream open/close without touching hardware
+        stream_events = {"entered": 0, "exited": 0}
+
+        class FakeStream:
+            def __enter__(self):
+                stream_events["entered"] += 1
+                return self
+
+            def __exit__(self, *args):
+                stream_events["exited"] += 1
+
+        fake_sd = ModuleType("sounddevice")
+        monkeypatch.setattr(fake_sd, "InputStream", lambda **kw: FakeStream(), raising=False)
+
+        class FakeRec:
+            def SetWords(self, _v): pass
+            def AcceptWaveform(self, _b): return False
+            def Result(self): return "{}"
+            def Reset(self): pass
+
+        fake_vosk = ModuleType("vosk")
+        monkeypatch.setattr(fake_vosk, "KaldiRecognizer", lambda *a, **k: FakeRec(), raising=False)
+        monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+        monkeypatch.setitem(sys.modules, "vosk", fake_vosk)
+        monkeypatch.setattr(bridge.voice, "_ensure_vosk", lambda: object())
+        monkeypatch.setattr(
+            bridge.voice,
+            "_open_input_stream",
+            lambda sd, q: (FakeStream(), "Mock Mic", SR),
+        )
+
+        bridge.voice.start()
+        for _ in range(40):
+            if stream_events["entered"] >= 1:
+                break
+            _time.sleep(0.02)
+        assert stream_events["entered"] >= 1
+
+        # Enable Live Talk first, then engage Force Mute via voice command ("mute microphone")
+        bridge.toggle_live_mode(True)
+        assert bridge.voice.live_mode is True
+
+        reply = bridge.brain.handle("Jarvis, mute microphone")
+        assert bridge.brain.last_route == "force_mute"
+        assert "muted" in reply.lower()
+        for _ in range(40):
+            if stream_events["exited"] >= stream_events["entered"]:
+                break
+            _time.sleep(0.02)
+
+        assert stream_events["exited"] == stream_events["entered"]  # Input stream closed!
+        assert bridge.voice.muted is True
+        assert bridge.voice.live_mode is False
+        assert bridge.voice.state == "muted"
+        assert bridge.poll_live_state()["settings"]["mic_muted"] is True
+
+        # Blocks wake, follow-up, Live Talk, and Ctrl+F1 (push_to_talk) while muted
+        assert bridge.voice._check_wake_phrase(
+            json.dumps({"text": "hey jarvis", "result": [{"word": "hey", "conf": 0.99}, {"word": "jarvis", "conf": 0.99}]})
+        ) is False
+        bridge.voice.open_followup_window()
+        assert bridge.voice._ptt_event.is_set() is False
+        assert bridge.toggle_live_mode(True)["ok"] is False
+        assert bridge.voice.live_mode is False
+        assert bridge.push_to_talk()["ok"] is False
+        assert bridge.voice._ptt_event.is_set() is False
+
+        # Unmute via toggle_force_mute(False) restores stream and unlocks controls
+        res_unmute = bridge.toggle_force_mute(False)
+        assert res_unmute["mic_muted"] is False
+        assert bridge.voice.muted is False
+        for _ in range(40):
+            if stream_events["entered"] >= 2:
+                break
+            _time.sleep(0.02)
+        assert stream_events["entered"] >= 2
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
+
+
 
 

@@ -194,6 +194,7 @@ class VoiceEngine:
         on_transcript: Callable[[str], None] | None = None,
         log_path: pathlib.Path | None = None,
         initial_prompt_fn: Callable[[], str] | None = None,
+        is_music_active_fn: Callable[[], bool] | None = None,
     ) -> None:
         self._root = root_dir
         self._cfg = cfg
@@ -205,6 +206,8 @@ class VoiceEngine:
         )
         self._log_lock = threading.Lock()
         self._initial_prompt_fn = initial_prompt_fn or (lambda: "")
+        self._is_music_active_fn = is_music_active_fn
+        self._muted = False
 
         self._state = "idle"
         self._state_lock = threading.Lock()
@@ -303,9 +306,44 @@ class VoiceEngine:
     def live_mode(self) -> bool:
         return bool(self._live_mode)
 
+    @property
+    def muted(self) -> bool:
+        return bool(self._muted)
+
+    def _is_music_active(self) -> bool:
+        return bool(self._is_music_active_fn()) if self._is_music_active_fn is not None else False
+
+    def set_muted(self, muted: bool) -> bool:
+        """Force mute or unmute microphone: closes input stream and blocks all voice capture while muted."""
+        flag = bool(muted)
+        self._muted = flag
+        if flag:
+            self._live_mode = False
+            self._conv_window_event.clear()
+            self._followup_listen_event.clear()
+            self._ptt_event.clear()
+            self._cancel_listen_event.set()
+            self._reopen_stream_event.set()
+            self._set_level(0.0)
+            with self._diag_lock:
+                self._mic_status = "muted (forced)"
+            self._set_state("muted")
+            self._log("VOICE", "Force Mute ON: closed input stream and blocked voice capture.")
+        else:
+            self._cancel_listen_event.clear()
+            self._reopen_stream_event.set()
+            if self.state == "muted":
+                self._set_state("idle")
+            self._log("VOICE", "Force Mute OFF: microphone unlocked.")
+        return self._muted
+
     def set_live_mode(self, enabled: bool) -> bool:
         """Enable or disable continuous Jarvis-style turn-by-turn conversation with calm pauses."""
         flag = bool(enabled)
+        if flag and self._muted:
+            self._live_mode = False
+            self._log("VOICE", "Blocked Live Mode ON while microphone is force-muted.")
+            return False
         self._live_mode = flag
         if flag:
             self._cancel_listen_event.clear()
@@ -532,6 +570,12 @@ class VoiceEngine:
 
     def trigger_push_to_talk(self) -> None:
         """Start listening on Ctrl+F1/Speak, or cancel immediately if already listening."""
+        if self._muted:
+            self._ptt_event.clear()
+            self._conv_window_event.clear()
+            self._followup_listen_event.clear()
+            self._log("VOICE", "Blocked Push-to-Talk while microphone is force-muted.")
+            return
         if self.state == "listening":
             self._cancel_listen_event.set()
             self._ptt_event.clear()
@@ -546,7 +590,7 @@ class VoiceEngine:
 
     def open_followup_window(self) -> None:
         """Keep mic actively listening for follow-up commands without repeating wake word."""
-        if self._stop_event.is_set():
+        if self._stop_event.is_set() or self._muted:
             return
         self._conv_window_event.set()
         self._followup_listen_event.set()
@@ -598,6 +642,7 @@ class VoiceEngine:
                 "peak_level": round(self._peak_level, 3),
                 "speech_threshold": self._speech_threshold,
                 "live_mode": self._live_mode,
+                "muted": self._muted,
                 "wake_enabled": self._wake_enabled,
                 "wake_sensitivity": self._wake_sensitivity,
                 "wake_count": self._wake_count,
@@ -821,8 +866,10 @@ class VoiceEngine:
                     self._last_error = f"TTS error: {res.get('error')}"
                     self._log("TTS", f"ERROR: {res.get('error')}")
 
-                if follow_up and res.get("ok") and not self._stop_event.is_set() and self._tts_queue.empty():
+                if follow_up and not self._muted and res.get("ok") and not self._stop_event.is_set() and self._tts_queue.empty():
                     time.sleep(0.45)
+                    if self._muted:
+                        continue
                     if follow_up == "conv":
                         self.open_followup_window()
                     else:
@@ -832,7 +879,7 @@ class VoiceEngine:
                         self._log("VOICE", "Listening automatically for oral confirmation/reply.")
                 elif self.state == "speaking":
                     time.sleep(0.35)
-                    self._set_state("idle")
+                    self._set_state("muted" if self._muted else "idle")
                 if res_dict is not None:
                     res_dict.update(res)
                 if done_evt is not None:
@@ -854,11 +901,13 @@ class VoiceEngine:
         return [str(p).strip().lower() for p in raw if str(p).strip()]
 
     def _check_wake_phrase(self, result_json: str, is_partial: bool = False) -> bool:
+        if self._muted or is_partial:
+            return False
         try:
             data = json.loads(result_json)
         except Exception:
             return False
-        text = (data.get("partial" if is_partial else "text") or "").strip().lower()
+        text = (data.get("text") or "").strip().lower()
         if not text:
             return False
         phrases = self._wake_phrases()
@@ -866,12 +915,18 @@ class VoiceEngine:
         if not matched:
             return False
 
+        music_active = self._is_music_active()
         sensitivity = max(0.30, min(0.95, float(self._wake_sensitivity)))
         words = data.get("result") or []
         avg_conf = 1.0
+        min_conf = max(0.25, 1.08 - sensitivity)
+        if music_active:
+            min_conf = max(0.85, min(0.95, min_conf + 0.35))
+            if not words:
+                self._log("WAKE", f"Rejected '{text}' during music playback (no word confidence scores)")
+                return False
         if words:
             avg_conf = sum(float(w.get("conf", 1.0)) for w in words) / len(words)
-            min_conf = max(0.25, 1.08 - sensitivity)
             if avg_conf < min_conf:
                 self._log(
                     "WAKE",
@@ -886,7 +941,30 @@ class VoiceEngine:
         with self._diag_lock:
             self._wake_count += 1
             self._last_wake_text = f"{text} (conf={avg_conf:.2f})"
-        self._log("WAKE", f"Detected '{text}' (conf={avg_conf:.2f}, partial={is_partial})")
+        self._log("WAKE", f"Detected '{text}' (conf={avg_conf:.2f}, partial=False)")
+        return True
+
+    def _transcript_starts_with_wake(self, text: str) -> bool:
+        """Return True if raw Whisper transcript begins with a configured wake phrase."""
+        norm = re.sub(r"[^\w\s]", "", (text or "").lower()).strip()
+        norm = re.sub(r"\s+", " ", norm)
+        if not norm:
+            return False
+        return any(
+            norm == p or norm.startswith(p + " ")
+            for p in self._wake_phrases()
+        )
+
+    def _validate_music_wake_capture(self, raw_text: str, speech_ms: int) -> bool:
+        """Enforce >= 450 ms speech and leading wake phrase when music is playing."""
+        if not self._is_music_active():
+            return True
+        if speech_ms < 450:
+            self._log("VOICE", f"Dropped wake capture during music playback (speech_ms={speech_ms} < 450)")
+            return False
+        if not self._transcript_starts_with_wake(raw_text):
+            self._log("VOICE", f"Dropped non-wake capture during music playback: {raw_text!r}")
+            return False
         return True
 
     def _strip_wake_prefix(self, text: str) -> str:
@@ -935,6 +1013,8 @@ class VoiceEngine:
         source: str | None = None,
     ) -> str:
         """Capture spoken command via Silero VAD + wall-clock inactivity timer, preprocess, and transcribe."""
+        if self._muted:
+            return ""
         is_live_turn = bool(self._live_mode)
         cap_source = source or ("live" if is_live_turn else ("followup" if conv_window else ("wake" if strip_wake else "ptt")))
         self._log("CAPTURE", f"start source={cap_source}")
@@ -980,6 +1060,7 @@ class VoiceEngine:
         for _ in range(max_blocks):
             if (
                 self._stop_event.is_set()
+                or self._muted
                 or self._reopen_stream_event.is_set()
                 or self._cancel_listen_event.is_set()
                 or (conv_window and self._is_tts_active_or_recent(cooldown_sec=0.0))
@@ -1054,9 +1135,12 @@ class VoiceEngine:
                     break
 
         self._set_level(0.0)
+        if self._muted:
+            self._set_state("muted")
+            return ""
         if not blocks or active_speech_blocks < 2:
-            # Recover very fast single-breath speech right inside pre_roll ONLY if not cancelled
-            if strip_wake and pre_roll and not self._cancel_listen_event.is_set() and active_speech_blocks == 0:
+            # Recover very fast single-breath speech right inside pre_roll ONLY if not cancelled and music is idle
+            if strip_wake and pre_roll and not self._cancel_listen_event.is_set() and active_speech_blocks == 0 and not self._is_music_active():
                 voiced_tail = [
                     (pr.astype(np.float32) / 32768.0)
                     for pr in list(pre_roll)[-PRE_ROLL_BLOCKS:]
@@ -1087,6 +1171,12 @@ class VoiceEngine:
             "CAPTURE",
             f"end speech_ms={speech_ms} trailing_silence_ms={trailing_silence_ms} total_ms={cap_total_ms}",
         )
+
+        if (cap_source == "wake" or strip_wake) and self._is_music_active() and speech_ms < 450:
+            self._log("VOICE", f"Dropped wake capture during music playback (speech_ms={speech_ms} < 450)")
+            self._set_state("muted" if self._muted else "idle")
+            self._play_chime("timeout")
+            return ""
 
         self._set_state("thinking")
         self._play_chime("thinking")
@@ -1139,6 +1229,11 @@ class VoiceEngine:
             )
             text = self._filter_confident_segments(list(segs))
 
+        if (cap_source == "wake" or strip_wake) and text:
+            if not self._validate_music_wake_capture(text, speech_ms):
+                self._set_state("muted" if self._muted else "idle")
+                self._play_chime("timeout")
+                return ""
         if strip_wake and text:
             text = self._strip_wake_prefix(text)
             if not text:
@@ -1362,13 +1457,23 @@ class VoiceEngine:
         while not self._stop_event.is_set():
             self._reopen_stream_event.clear()
 
-            if not self._wake_enabled and not self._live_mode:
+            if self._muted or (not self._wake_enabled and not self._live_mode):
+                self._set_level(0.0)
+                if self._muted:
+                    self._ptt_event.clear()
+                    self._conv_window_event.clear()
+                    self._followup_listen_event.clear()
+                    with self._diag_lock:
+                        self._mic_status = "muted (forced)"
+                    if self.state != "muted":
+                        self._set_state("muted")
+                    self._reopen_stream_event.wait(timeout=0.35)
+                    continue
                 with self._diag_lock:
                     self._mic_status = "closed (wake off)"
-                self._set_level(0.0)
                 self._ptt_event.wait(timeout=0.35)
-                if self._stop_event.is_set():
-                    break
+                if self._stop_event.is_set() or self._muted:
+                    continue
                 if self._ptt_event.is_set():
                     self._ptt_event.clear()
                     try:
@@ -1393,7 +1498,7 @@ class VoiceEngine:
                         self._last_error = None
                     self._log("MIC", f"Opened input stream: {dev_name} ({capture_sr} Hz)")
                     level_tick = 0
-                    while not self._stop_event.is_set() and (self._wake_enabled or self._live_mode) and not self._reopen_stream_event.is_set():
+                    while not self._stop_event.is_set() and not self._muted and (self._wake_enabled or self._live_mode) and not self._reopen_stream_event.is_set():
                         if self._ptt_event.is_set():
                             self._ptt_event.clear()
                             is_followup = self._followup_listen_event.is_set()
@@ -1455,17 +1560,6 @@ class VoiceEngine:
                                         play_wake_chime=True,
                                     )
                                     rec.Reset()
-                                    self._dispatch_transcript(text)
-                            elif not allow_barge:
-                                if self._check_wake_phrase(rec.PartialResult(), is_partial=True):
-                                    rec.Reset()
-                                    text = self._capture_and_transcribe(
-                                        audio_q,
-                                        pre_roll=pre_roll,
-                                        drain_initial=False,
-                                        strip_wake=True,
-                                        play_wake_chime=True,
-                                    )
                                     self._dispatch_transcript(text)
             except Exception as exc:
                 self._last_error = f"Microphone stream stopped: {exc}"

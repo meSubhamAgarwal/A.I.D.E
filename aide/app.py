@@ -328,8 +328,10 @@ class AideBridge:
             cloud_status_fn=self._get_cloud_status,
             cloud_quota_reached_fn=lambda: self.cloud_brain.is_quota_reached(self.cfg),
             is_music_active_fn=lambda: bool(self._now_playing.get("playing", False)),
+            current_music_title_fn=lambda: str(self._now_playing.get("title") or ""),
             latest_draft_fn=self._get_latest_cloud_result,
             on_live_mode=self._on_brain_live_mode,
+            on_force_mute=self._on_brain_force_mute,
         )
 
         self._lock = threading.Lock()
@@ -365,6 +367,7 @@ class AideBridge:
             on_level=self._on_mic_level,
             on_transcript=self._on_voice_transcript,
             initial_prompt_fn=self._build_stt_prompt,
+            is_music_active_fn=lambda: bool(self._now_playing.get("playing", False)),
         )
         self.assistant_name = str(self.cfg.get("name") or "Jarvis").strip() or "Jarvis"
         self.hotkey = GlobalHotkeyListener(
@@ -468,8 +471,9 @@ class AideBridge:
         self._append_turn(self.assistant_name, reply)
         conv_win = bool(
             (keep_open or self.voice.live_mode)
+            and not self.voice.muted
             and not expects_followup
-            and route not in ("voice_quiet", "farewell", "live_mode_off")
+            and route not in ("voice_quiet", "farewell", "live_mode_off", "play_music", "force_mute")
         )
         if should_speak or expects_followup:
             self.voice.say(reply, follow_up=expects_followup, conv_window=conv_win)
@@ -478,6 +482,14 @@ class AideBridge:
 
     def _on_brain_live_mode(self, enabled: bool) -> None:
         self.voice.set_live_mode(bool(enabled))
+
+    def _on_brain_force_mute(self, enabled: bool) -> None:
+        self.voice.set_muted(bool(enabled))
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.update_menu()
+            except Exception:
+                pass
 
     def _get_latest_cloud_result(self) -> dict[str, Any] | None:
         with self._lock:
@@ -586,10 +598,15 @@ class AideBridge:
             self._last_cloud_result = result
             self._cloud_result_seq += 1
         self._append_turn(self.assistant_name, spoken)
+        music_started = any(
+            t.get("name") == "play_music" and t.get("ok")
+            for t in (result.get("tools_used") or [])
+            if isinstance(t, dict)
+        )
         if result.get("speak"):
-            self.voice.say(spoken, conv_window=True)
+            self.voice.say(spoken, conv_window=not (music_started or self.voice.muted))
         else:
-            self._on_voice_state("idle")
+            self._on_voice_state("muted" if self.voice.muted else "idle")
 
     def _on_cloud_error(self, message: str, speak_reply: bool) -> None:
         self._append_turn(self.assistant_name, message)
@@ -622,6 +639,17 @@ class AideBridge:
                 "tracks": tracks,
                 "mood": mood,
             }
+            if cmd == "play_queue" and tracks:
+                t0 = tracks[0] if isinstance(tracks[0], dict) else {}
+                self._now_playing = {
+                    "title": str(t0.get("title") or t0.get("full_title") or "Playing")[:140],
+                    "mood": str(mood or "")[:40],
+                    "playing": True,
+                }
+            elif cmd == "stop":
+                self._now_playing = {"title": "Nothing playing", "mood": "", "playing": False}
+            elif cmd == "resume":
+                self._now_playing["playing"] = True
 
     def _queue_confirm_external(self, kind: str, target: str) -> None:
         with self._lock:
@@ -730,6 +758,7 @@ class AideBridge:
             "place_search_enabled": bool(mp.get("place_search_enabled", False)),
             "stt_model": v.get("stt_model", "tiny.en"),
             "live_mode_enabled": bool(self.voice.live_mode),
+            "mic_muted": bool(self.voice.muted),
             "allowed_roots": [str(r) for r in self.path_guard.allowed_roots],
             "max_read_bytes": self.path_guard.max_read_bytes,
         }
@@ -855,15 +884,33 @@ class AideBridge:
         return self._live_payload()
 
     def push_to_talk(self) -> dict[str, Any]:
+        if self.voice.muted:
+            self.voice.log_event("VOICE", "Ignored Ctrl+F1/Push-to-Talk while force-muted.")
+            return {"ok": False, "muted": True}
         self.voice.trigger_push_to_talk()
         return {"ok": True}
 
     def toggle_live_mode(self, enabled: bool | None = None) -> dict[str, Any]:
         """Toggle continuous turn-by-turn Jarvis Live conversation mode."""
         target = (not self.voice.live_mode) if enabled is None else bool(enabled)
+        if target and self.voice.muted:
+            self.voice.log_event("VOICE", "Blocked Live Mode ON while force-muted.")
+            return {"ok": False, "live_mode_enabled": False, **self._live_payload()}
         state = self.voice.set_live_mode(target)
         self.audit.log_action("live_mode", "voice", "allowed", f"enabled={state}")
         return {"ok": True, "live_mode_enabled": state, **self._live_payload()}
+
+    def toggle_force_mute(self, enabled: bool | None = None) -> dict[str, Any]:
+        """Force-mute or unmute microphone capture (closes stream and blocks wake/follow-up/Live/Ctrl+F1)."""
+        target = (not self.voice.muted) if enabled is None else bool(enabled)
+        state = self.voice.set_muted(target)
+        self.audit.log_action("force_mute", "voice", "allowed", f"muted={state}")
+        if self._tray_icon is not None:
+            try:
+                self._tray_icon.update_menu()
+            except Exception:
+                pass
+        return {"ok": True, "mic_muted": state, **self._live_payload()}
 
     def get_voice_diagnostics(self, include_devices: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {"diag": self.voice.diagnostics()}
@@ -1370,6 +1417,9 @@ def main() -> None:
     def ptt_from_tray(_icon=None, _item=None) -> None:
         bridge.push_to_talk()
 
+    def mute_from_tray(_icon=None, _item=None) -> None:
+        bridge.toggle_force_mute()
+
     def quit_app(icon: pystray.Icon, _item=None) -> None:
         bridge.quit_requested = True
         try:
@@ -1388,6 +1438,11 @@ def main() -> None:
         menu=pystray.Menu(
             pystray.MenuItem(f"Open {bridge.assistant_name}", show_window, default=True),
             pystray.MenuItem("Push to Talk (Ctrl+F1)", ptt_from_tray),
+            pystray.MenuItem(
+                lambda _item: "Unmute Microphone" if bridge.voice.muted else "Force Mute Microphone",
+                mute_from_tray,
+                checked=lambda _item: bridge.voice.muted,
+            ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(f"Quit {bridge.assistant_name}", quit_app),
         ),

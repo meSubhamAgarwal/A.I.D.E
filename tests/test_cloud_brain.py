@@ -1813,7 +1813,7 @@ def test_stage_b_persona_rule7_and_cost_controls(
             if not bridge.cloud_brain.is_pending():
                 break
             _time.sleep(0.02)
-        assert models_seen[-1] == "gemini-3.8-flash"
+        assert models_seen[-1] == "gemini-3.6-flash"
 
         # Cache hit serves identical repeat without calling provider or consuming quota
         used_before_cache = bridge.audit.get_cloud_daily_count()
@@ -1836,6 +1836,224 @@ def test_stage_b_persona_rule7_and_cost_controls(
     finally:
         bridge.shutdown()
         bridge.network_guard.uninstall()
+
+
+def test_group1_cloud_reliability_fallback_escalation_and_no_chat_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    import time as _time
+    import keyring as kr
+    from aide.app import AideBridge
+    from aide.services.cloud_brain import classify_query_tier, is_tool_intent_mismatch
+    from aide.services.cloud_llm import CloudRateLimitError, CloudTimeoutError, CloudTransientError
+
+    # 1. Strong tier keywords & strong_model/strong_timeout_sec defaults
+    for q in (
+        "what is the difference between SSD and HDD",
+        "Python vs Rust",
+        "cats versus dogs",
+        "explain gravity",
+        "plan my week",
+        "research quantum sensors",
+        "pros and cons of remote work",
+    ):
+        assert classify_query_tier(q) == "strong", f"Expected strong tier for {q!r}"
+
+    kr_store: dict[tuple[str, str], str] = {("AIDE", "gemini_api_key"): "test-g1-key"}
+    monkeypatch.setattr(kr, "set_password", lambda s, n, v: kr_store.__setitem__((s, n), v))
+    monkeypatch.setattr(kr, "get_password", lambda s, n: kr_store.get((s, n)))
+    monkeypatch.setattr(kr, "delete_password", lambda s, n: kr_store.pop((s, n), None))
+    monkeypatch.setattr(config, "AUDIT_DB_PATH", tmp_path / "aide.db")
+    monkeypatch.setattr(config, "SETTINGS_PATH", tmp_path / "settings.json")
+    runtime_log = tmp_path / "runtime.log"
+    monkeypatch.setattr(config, "RUNTIME_LOG_PATH", runtime_log)
+
+    cfg = config.load()
+    assert cfg["cloud"]["strong_model"] == "gemini-3.6-flash"
+    assert int(cfg["cloud"]["strong_timeout_sec"]) == 30
+
+    bridge = AideBridge()
+    try:
+        bridge.set_setting("offline_mode", False)
+        bridge.set_setting("cloud_enabled", True)
+        bridge.set_setting("cloud_live_web", False)
+
+        # 2. Startup probe runs asynchronously without blocking and uses a short timeout (<= 4s)
+        probe_timeouts: list[float] = []
+        bridge.cloud_brain._provider_factory = lambda eff_c, _k: (  # noqa: SLF001
+            probe_timeouts.append(float(eff_c["cloud"]["timeout_sec"]))
+            or type(
+                "SlowProbe",
+                (),
+                {
+                    "last_io_bytes": (16, 20),
+                    "generate": lambda self, s, m, sc=None: (_time.sleep(0.15) or {"spoken": "OK", "blocks": []}),
+                },
+            )()
+        )
+        t_bg0 = _time.perf_counter()
+        assert bridge.run_startup_cloud_probe(async_run=True) is None
+        assert (_time.perf_counter() - t_bg0) < 0.1
+        for _ in range(40):
+            if bridge.cloud_brain.get_startup_probe() is not None:
+                break
+            _time.sleep(0.02)
+        assert probe_timeouts and probe_timeouts[-1] <= 4.0
+
+        # 3. Ordered fallback chain strong -> router on 503, 429, and timeout; logs answered model
+        seen_calls: list[tuple[str, float]] = []
+        for mode_err in (
+            CloudTransientError("HTTP 503 overloaded"),
+            CloudRateLimitError("HTTP 429"),
+            CloudTimeoutError("timed out"),
+        ):
+            seen_calls.clear()
+
+            def fb_factory(eff_c: dict[str, Any], _k: str, err=mode_err) -> Any:
+                mdl = str(eff_c["cloud"]["model"])
+                tout = float(eff_c["cloud"]["timeout_sec"])
+                seen_calls.append((mdl, tout))
+
+                class ChainProv:
+                    last_io_bytes = (40, 80)
+
+                    def generate(self, system: str, messages: list[dict[str, str]], schema: Any = None) -> dict[str, Any]:
+                        if mdl == "gemini-3.6-flash":
+                            raise err
+                        return {"spoken": f"Recovered via {mdl}.", "blocks": []}
+
+                return ChainProv()
+
+            bridge.cloud_brain._provider_factory = fb_factory  # noqa: SLF001
+            bridge.send_command("compare electric vs hybrid cars")
+            for _ in range(60):
+                if not bridge.cloud_brain.is_pending():
+                    break
+                _time.sleep(0.02)
+            assert seen_calls == [("gemini-3.6-flash", 30.0), ("gemini-3.5-flash-lite", 20.0)]
+            snap = bridge.poll_live_state()["cloud_result"]
+            assert snap is not None
+            assert snap["model"] == "gemini-3.5-flash-lite"
+            assert snap["fallback_from"] == "gemini-3.6-flash"
+            assert "fallback_from=gemini-3.6-flash" in runtime_log.read_text(encoding="utf-8")
+
+        # 4. Router tool-intent mismatch detection & escalation to strong tier (never runs wrong tool)
+        assert is_tool_intent_mismatch("play_music", "Can you tell me the features between Spotify and Apple Music?")
+        assert not is_tool_intent_mismatch("play_music", "Play some chill songs")
+        assert not is_tool_intent_mismatch("play_music", "Jarvis plays some songs.")
+        assert not is_tool_intent_mismatch("play_music", "Playing music")
+        assert not is_tool_intent_mismatch("open_app", "Jarvis opens Calculator.")
+
+        played_cmds: list[Any] = []
+        bridge.brain._on_music_command = lambda *a: played_cmds.append(a)  # noqa: SLF001
+        esc_models: list[str] = []
+
+        def mismatch_factory(eff_c: dict[str, Any], _k: str) -> Any:
+            mdl = str(eff_c["cloud"]["model"])
+            esc_models.append(mdl)
+
+            class EscProv:
+                last_io_bytes = (60, 100)
+
+                def generate(self, system: str, messages: list[dict[str, str]], schema: Any = None) -> dict[str, Any]:
+                    return {"spoken": f"Strong comparison from {mdl}.", "blocks": []}
+
+                def generate_with_tools(self, system, messages, *, tools=None, tool_executor=None, schema=None, max_iterations=4):
+                    if mdl == "gemini-3.5-flash-lite" and tool_executor is not None:
+                        tool_executor("play_music", {"query": "Spotify"})
+                    return {"spoken": f"Comparison delivered by {mdl}.", "blocks": []}
+
+            return EscProv()
+
+        bridge.cloud_brain._provider_factory = mismatch_factory  # noqa: SLF001
+        # Query without strong keyword ("features of Spotify and Apple Music") starts on router, tries play_music -> escalates to strong
+        bridge.send_command("Show Spotify and Apple Music features")
+        for _ in range(60):
+            if not bridge.cloud_brain.is_pending():
+                break
+            _time.sleep(0.02)
+        assert esc_models == ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+        assert played_cmds == []  # Unintended play_music was NEVER executed!
+        assert bridge.poll_live_state()["cloud_result"]["model"] == "gemini-3.6-flash"
+
+        # 4b. Escalation extends hard deadline beyond short router timeout
+        bridge.cfg["cloud"]["timeout_sec"] = 1.0
+        bridge.cfg["cloud"]["strong_timeout_sec"] = 5.0
+        esc_models.clear()
+        def slow_strong_factory(eff_c: dict[str, Any], _k: str) -> Any:
+            mdl = str(eff_c["cloud"]["model"])
+            esc_models.append(mdl)
+
+            class SlowEscProv:
+                last_io_bytes = (60, 100)
+                def generate(self, system, messages, schema=None):
+                    return {"spoken": f"Recovered cleanly on {mdl}.", "blocks": []}
+                def generate_with_tools(self, system, messages, *, tools=None, tool_executor=None, schema=None, max_iterations=4):
+                    if mdl == "gemini-3.5-flash-lite" and tool_executor is not None:
+                        tool_executor("play_music", {"query": "Spotify"})
+                    else:
+                        _time.sleep(1.2)  # Longer than router's 1.0s timeout, well within strong 5.0s deadline
+                    return {"spoken": f"Done on {mdl}.", "blocks": []}
+            return SlowEscProv()
+
+        bridge.cloud_brain._provider_factory = slow_strong_factory  # noqa: SLF001
+        bridge.send_command("Show Spotify and Apple Music pricing")
+        for _ in range(80):
+            if not bridge.cloud_brain.is_pending():
+                break
+            _time.sleep(0.05)
+        assert esc_models == ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+        assert bridge.poll_live_state()["cloud_result"]["model"] == "gemini-3.6-flash"
+        bridge.cfg["cloud"]["timeout_sec"] = 20
+        bridge.cfg["cloud"]["strong_timeout_sec"] = 30
+
+        # 5. Jokes, small talk, and open-ended chat are NEVER cached + recent replies injected into prompt
+        prompts_seen: list[str] = []
+        joke_n = {"i": 0}
+
+        def chat_factory(_eff_c: dict[str, Any], _k: str) -> Any:
+            class ChatProv:
+                last_io_bytes = (50, 90)
+
+                def generate(self, system: str, messages: list[dict[str, str]], schema: Any = None) -> dict[str, Any]:
+                    prompts_seen.append(system)
+                    joke_n["i"] += 1
+                    return {"spoken": f"Unique joke #{joke_n['i']} for you, sir.", "blocks": []}
+
+            return ChatProv()
+
+        bridge.cloud_brain._provider_factory = chat_factory  # noqa: SLF001
+        bridge.send_command("tell me a joke")
+        for _ in range(50):
+            if not bridge.cloud_brain.is_pending():
+                break
+            _time.sleep(0.02)
+        assert "Unique joke #1" in bridge.poll_live_state()["cloud_result"]["spoken"]
+
+        bridge.send_command("tell me a joke")
+        for _ in range(50):
+            if not bridge.cloud_brain.is_pending():
+                break
+            _time.sleep(0.02)
+        # Never served from cache -> second provider call ran AND saw previous joke in system prompt!
+        assert "Unique joke #2" in bridge.poll_live_state()["cloud_result"]["spoken"]
+        assert bridge.poll_live_state()["cloud_result"]["cached"] is False
+        assert "Unique joke #1 for you, sir." in prompts_seen[-1]
+
+        # Small talk / open-ended chat also never cached
+        for _ in range(2):
+            bridge.send_command("how are you today")
+            for _ in range(50):
+                if not bridge.cloud_brain.is_pending():
+                    break
+                _time.sleep(0.02)
+            assert bridge.poll_live_state()["cloud_result"]["cached"] is False
+        assert joke_n["i"] == 4
+    finally:
+        bridge.shutdown()
+        bridge.network_guard.uninstall()
+
 
 
 

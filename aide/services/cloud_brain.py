@@ -32,16 +32,75 @@ MAX_HISTORY_TURNS = 10
 MAX_TURN_CHARS = 800
 _STRONG_TIER_RE = re.compile(
     r"\b(?:plan|trip|itinerary|vacation|schedule|roadmap|budget|compare|comparison|"
-    r"research|analyze|analyse|explain|recommend|pros\s+and\s+cons|strategy|"
-    r"study\s+plan|guide|architecture|design|summarize|draft\s+a|write\s+a)\b",
+    r"difference|differences|vs\.?|versus|research|analyze|analyse|explain|"
+    r"recommend|pros\s+and\s+cons|strategy|study\s+plan|guide|architecture|"
+    r"design|summarize|draft\s+a|write\s+a)\b",
     re.IGNORECASE,
 )
 _UNCACHEABLE_QUERY_RE = re.compile(
     r"\b(?:weather|temperature|forecast|price|stock|score|news|trending|live|"
     r"today|now|time|date|timer|alarm|calendar|music|song|file|files|folder|"
-    r"open|close|rename|save|delete|send|run)\b",
+    r"open|close|rename|save|delete|send|run|"
+    r"joke|jokes|funny|humor|humour|riddle|roast|pun|quote|story|poem|"
+    r"hi|hello|hey|thanks|thank\s+you|okay|ok|alright|bye|goodbye|"
+    r"morning|afternoon|evening|night|how\s+are\s+you|who\s+are\s+you|"
+    r"what\s+can\s+you\s+do|feel|feeling|energy|opinion|think|chat|talk|"
+    r"anything|something|another|again|tell\s+me\s+a|tell\s+a)\b",
     re.IGNORECASE,
 )
+
+_PLAYBACK_INTENT_RE = re.compile(
+    r"\b(?:plays?|playing|played|put\s+on|listen(?:ing)?|songs?|tracks?|music|playlists?|"
+    r"pauses?|pausing|stops?|stopping|resumes?|resuming|skips?|skipping|next|prev|previous|"
+    r"shuffles?|shuffling|volume|mute|unmute|louder|quieter)\b",
+    re.IGNORECASE,
+)
+_INFO_OR_COMPARE_RE = re.compile(
+    r"\b(?:compare|comparison|difference|differences|vs\.?|versus|between|pros|cons|features|pricing|explain|why|how|what)\b",
+    re.IGNORECASE,
+)
+_APP_OPEN_INTENT_RE = re.compile(r"\b(?:opens?|opening|launch(?:es|ing)?|starts?|starting|runs?|running|switch(?:es|ing)?)\b", re.IGNORECASE)
+_APP_CLOSE_INTENT_RE = re.compile(r"\b(?:closes?|closing|shuts?|shutting|quits?|exits?|kills?|terminates?)\b", re.IGNORECASE)
+_FILE_INTENT_RE = re.compile(
+    r"\b(?:saves?|saving|stores?|exports?|writes?|renames?|renaming|reads?|reading|inspects?|lists?|listing|"
+    r"files?|folders?|directory|desktop|documents?|downloads?)\b",
+    re.IGNORECASE,
+)
+_TIME_SCHED_INTENT_RE = re.compile(
+    r"\b(?:timers?|countdowns?|alarms?|reminds?|reminders?|wake|seconds?|minutes?|hours?|am|pm)\b",
+    re.IGNORECASE,
+)
+
+
+class _RouterToolMismatchError(RuntimeError):
+    """Raised internally when router model selects a tool misaligned with user intent."""
+
+    def __init__(self, tool_name: str) -> None:
+        super().__init__(f"Tool mismatch for router tier: {tool_name}")
+        self.tool_name = tool_name
+
+
+def is_tool_intent_mismatch(tool_name: str, utterance: str) -> bool:
+    """Return True if a router-tier tool call clearly contradicts the user's intent."""
+    text = (utterance or "").strip()
+    name = (tool_name or "").strip().lower()
+    if name in ("play_music", "music_control"):
+        if not _PLAYBACK_INTENT_RE.search(text):
+            return True
+        if _INFO_OR_COMPARE_RE.search(text) and not re.search(
+            r"\b(?:plays?|playing|played|pauses?|stops?|resumes?|skips?|shuffles?|mute)\b", text, re.IGNORECASE
+        ):
+            return True
+        return False
+    if name in ("open_app", "open_folder"):
+        return not bool(_APP_OPEN_INTENT_RE.search(text))
+    if name in ("close_app", "force_close_app", "close_all_apps", "close_apps_except"):
+        return not bool(_APP_CLOSE_INTENT_RE.search(text))
+    if name in ("save_document", "rename_file", "read_file", "list_files"):
+        return not bool(_FILE_INTENT_RE.search(text))
+    if name in ("set_timer", "set_alarm"):
+        return not bool(_TIME_SCHED_INTENT_RE.search(text))
+    return False
 
 
 def classify_query_tier(utterance: str) -> str:
@@ -134,8 +193,9 @@ class CloudBrainCoordinator:
         self._startup_probe: dict[str, Any] | None = None
         # Cloud-only conversation history (never contains file contents, notifications, or audit data)
         self._history: deque[dict[str, str]] = deque(maxlen=MAX_HISTORY_TURNS)
+        self._recent_replies: deque[str] = deque(maxlen=10)
         # Short-TTL response cache: (tier, normalized_utterance) -> (expires_monotonic, cached_result)
-        self._cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 
     def get_startup_probe(self) -> dict[str, Any] | None:
         with self._lock:
@@ -180,8 +240,9 @@ class CloudBrainCoordinator:
                 raise CloudConfigError("Missing cloud API key.")
             probe_cfg = dict(eff_cfg)
             probe_cl = dict(cl)
-            probe_cl["max_output_tokens"] = 64
-            probe_cl["timeout_sec"] = min(float(cl.get("timeout_sec", 20)), 10.0)
+            probe_cl["max_output_tokens"] = 32
+            probe_timeout = max(1.0, min(float(cl.get("probe_timeout_sec", 4.0)), 10.0))
+            probe_cl["timeout_sec"] = min(float(cl.get("timeout_sec", 20)), probe_timeout)
             probe_cfg["cloud"] = probe_cl
             provider = (
                 self._provider_factory(probe_cfg, api_key)
@@ -270,6 +331,7 @@ class CloudBrainCoordinator:
     def clear_history(self) -> None:
         with self._lock:
             self._history.clear()
+            self._recent_replies.clear()
             self._cache.clear()
 
     def is_quota_reached(self, cfg: dict[str, Any]) -> bool:
@@ -293,7 +355,9 @@ class CloudBrainCoordinator:
         if auto_save is not None:
             return False
         norm = re.sub(r"\s+", " ", (utterance or "").strip().lower())
-        if not norm or _UNCACHEABLE_QUERY_RE.search(norm):
+        if not norm or len(norm.split()) < 4:
+            return False
+        if _UNCACHEABLE_QUERY_RE.search(norm):
             return False
         return True
 
@@ -386,10 +450,23 @@ class CloudBrainCoordinator:
             self._active_cancel = cancel_evt
             self._pending = True
             history_snapshot = list(self._history)[-MAX_HISTORY_TURNS:]
+            recent_replies_snapshot = list(self._recent_replies)[-10:]
 
         worker = threading.Thread(
             target=self._run_worker,
-            args=(req_id, utterance.strip()[:800], history_snapshot, cfg, cancel_evt, bool(speak_reply), auto_save, tier, model_name, model_source),
+            args=(
+                req_id,
+                utterance.strip()[:800],
+                history_snapshot,
+                recent_replies_snapshot,
+                cfg,
+                cancel_evt,
+                bool(speak_reply),
+                auto_save,
+                tier,
+                model_name,
+                model_source,
+            ),
             name=f"aide-cloud-{req_id}",
             daemon=True,
         )
@@ -412,6 +489,7 @@ class CloudBrainCoordinator:
         req_id: int,
         utterance: str,
         history_snapshot: list[dict[str, str]],
+        recent_replies_snapshot: list[str],
         cfg: dict[str, Any],
         cancel_evt: threading.Event,
         speak_reply: bool,
@@ -424,19 +502,42 @@ class CloudBrainCoordinator:
         cl = dict(cfg.get("cloud", {}) if isinstance(cfg, dict) else {})
         provider_name = str(cl.get("provider", "gemini")).strip().lower() or "gemini"
         eff_tier = tier or classify_query_tier(utterance)
-        if model_name_arg is not None:
-            model_name, model_source = model_name_arg, (model_source_arg or "config.toml")
+        router_model, router_source = resolve_cloud_model_for_tier(cfg, tier="router")
+        strong_model, strong_source = resolve_cloud_model_for_tier(cfg, tier="strong")
+        router_timeout = max(1.0, min(float(cl.get("timeout_sec", 20)), 60.0))
+        strong_timeout = max(1.0, min(float(cl.get("strong_timeout_sec", 30)), 90.0))
+
+        if eff_tier == "strong":
+            prim_model = model_name_arg or strong_model
+            prim_src = model_source_arg or strong_source
+            model_chain: list[tuple[str, str, str, float]] = [("strong", prim_model, prim_src, strong_timeout)]
+            if router_model and router_model != prim_model:
+                model_chain.append(("router", router_model, router_source, router_timeout))
         else:
-            model_name, model_source = resolve_cloud_model_for_tier(cfg, tier=eff_tier)
-        if model_name:
-            cl["model"] = model_name
+            prim_model = model_name_arg or router_model
+            prim_src = model_source_arg or router_source
+            model_chain = [("router", prim_model, prim_src, router_timeout)]
+
+        model_name = prim_model
+        model_source = prim_src
         eff_cfg = dict(cfg) if isinstance(cfg, dict) else {}
         eff_cfg["cloud"] = cl
         log_runtime("CLOUD", f"dispatch req={req_id} tier={eff_tier} provider={provider_name} model={model_name or 'unset'} source={model_source}")
         title = normalize_user_title(cl.get("user_title", "sir"))
-        timeout_sec = max(1.0, min(float(cl.get("timeout_sec", 20)), 60.0))
+        live_timeout = router_timeout if eff_tier == "router" else strong_timeout
+        hard_deadline_sec = model_chain[0][3] if len(model_chain) == 1 else sum(step[3] for step in model_chain)
+        deadline_box = [time.monotonic() + hard_deadline_sec]
 
         system_prompt = build_system_prompt_from_cfg(eff_cfg)
+        if recent_replies_snapshot:
+            dedup_recent = list(dict.fromkeys(r.strip() for r in recent_replies_snapshot if r and r.strip()))[-10:]
+            if dedup_recent:
+                system_prompt += (
+                    "\n\nRecent replies from the last 10 turns "
+                    "(do NOT repeat the same joke, opening line, or exact phrasing):\n"
+                    + "\n".join(f"- {r[:180]}" for r in dedup_recent)
+                )
+
         messages = [
             {"role": str(m.get("role", "user")), "text": str(m.get("text", ""))[:MAX_TURN_CHARS]}
             for m in history_snapshot[-MAX_HISTORY_TURNS:]
@@ -452,6 +553,9 @@ class CloudBrainCoordinator:
 
         def _invoke() -> None:
             provider: CloudProvider | None = None
+            total_rb = 0
+            total_rsb = 0
+            active_model = model_name
             try:
                 api_key = (self._key_getter() or "").strip()
                 if not api_key:
@@ -466,7 +570,7 @@ class CloudBrainCoordinator:
                     live_ctx, src_kind = fetch_live_context(
                         utterance,
                         request_scope=self._guard.live_data_scope,
-                        timeout_sec=min(4.0, timeout_sec * 0.3),
+                        timeout_sec=min(4.0, live_timeout * 0.3),
                     )
                     if live_ctx:
                         self._audit.log_action(
@@ -483,67 +587,151 @@ class CloudBrainCoordinator:
                                 f"{live_ctx}"
                             ),
                         }
-                provider = (
-                    self._provider_factory(eff_cfg, api_key)
-                    if self._provider_factory is not None
-                    else create_cloud_provider(
-                        eff_cfg,
-                        api_key=api_key,
-                        request_scope=self._guard.cloud_request_scope,
-                    )
-                )
-                tools_decls = (
+                base_tools_decls = (
                     self._tools_getter()
                     if (self._tools_getter is not None and self._tool_executor is not None)
                     else None
                 )
-                tools_used: list[dict[str, Any]] = []
 
-                def _tracked_tool_exec(tool_name: str, tool_args: dict[str, Any]) -> dict[str, Any]:
-                    assert self._tool_executor is not None
-                    out = self._tool_executor(tool_name, tool_args)
-                    tools_used.append(
-                        {
-                            "name": tool_name,
-                            "ok": bool(out.get("ok")),
-                            "needs_confirm": bool(out.get("needs_confirm")),
-                        }
-                    )
-                    return out
-
-                # Retry once cleanly on transient 5xx / empty candidate glitches
-                last_transient: BaseException | None = None
-                for attempt in range(2):
-                    if cancel_evt.is_set() or self._stopping:
-                        return
-                    try:
-                        validated, rb, rsb, used_fb = generate_validated_cloud_response(
-                            provider,
-                            system_prompt,
-                            call_messages,
-                            max_repairs=1,
-                            tools=tools_decls,
-                            tool_executor=_tracked_tool_exec if tools_decls else None,
-                            max_tool_iterations=4,
+                def _attempt_model_chain(
+                    chain: list[tuple[str, str, str, float]],
+                    *,
+                    blocked_tools: set[str],
+                    escalate_on_mismatch: bool,
+                ) -> dict[str, Any]:
+                    nonlocal provider, total_rb, total_rsb, active_model
+                    fallback_from = ""
+                    last_exc: BaseException | None = None
+                    for idx, (st_tier, st_model, st_src, st_timeout) in enumerate(chain):
+                        if cancel_evt.is_set() or self._stopping:
+                            raise CloudTransientError("Cancelled")
+                        step_cl = dict(cl)
+                        if st_model:
+                            step_cl["model"] = st_model
+                        step_cl["timeout_sec"] = st_timeout
+                        step_cfg = dict(eff_cfg)
+                        step_cfg["cloud"] = step_cl
+                        active_model = st_model
+                        provider = (
+                            self._provider_factory(step_cfg, api_key)
+                            if self._provider_factory is not None
+                            else create_cloud_provider(
+                                step_cfg,
+                                api_key=api_key,
+                                request_scope=self._guard.cloud_request_scope,
+                            )
                         )
-                        result_box["validated"] = validated
-                        result_box["req_bytes"] = rb
-                        result_box["resp_bytes"] = rsb
-                        result_box["used_fallback"] = used_fb
-                        result_box["tools_used"] = tools_used
-                        last_transient = None
-                        break
-                    except CloudTransientError as tex:
-                        last_transient = tex
-                        if attempt == 0 and not (cancel_evt.is_set() or self._stopping):
-                            continue
-                        raise
-                if last_transient is not None:
-                    raise last_transient
+                        tools_decls = (
+                            [d for d in base_tools_decls if d.get("name") not in blocked_tools]
+                            if base_tools_decls
+                            else None
+                        )
+                        tools_used: list[dict[str, Any]] = []
+
+                        def _tracked_tool_exec(tool_name: str, tool_args: dict[str, Any]) -> dict[str, Any]:
+                            if tool_name in blocked_tools:
+                                return {
+                                    "ok": False,
+                                    "needs_confirm": False,
+                                    "output": f"Tool '{tool_name}' is not applicable to this query; answer directly without tools.",
+                                }
+                            if escalate_on_mismatch and is_tool_intent_mismatch(tool_name, utterance):
+                                raise _RouterToolMismatchError(tool_name)
+                            assert self._tool_executor is not None
+                            out = self._tool_executor(tool_name, tool_args)
+                            tools_used.append(
+                                {
+                                    "name": tool_name,
+                                    "ok": bool(out.get("ok")),
+                                    "needs_confirm": bool(out.get("needs_confirm")),
+                                }
+                            )
+                            return out
+
+                        # If this is the only model in a single-model chain, keep 1 transient retry on 5xx
+                        same_model_tries = 2 if len(chain) == 1 else 1
+                        for attempt in range(same_model_tries):
+                            if cancel_evt.is_set() or self._stopping:
+                                raise CloudTransientError("Cancelled")
+                            try:
+                                validated, rb, rsb, used_fb = generate_validated_cloud_response(
+                                    provider,
+                                    system_prompt,
+                                    call_messages,
+                                    max_repairs=1,
+                                    tools=tools_decls,
+                                    tool_executor=_tracked_tool_exec if tools_decls else None,
+                                    max_tool_iterations=4,
+                                )
+                                total_rb += int(rb)
+                                total_rsb += int(rsb)
+                                return {
+                                    "validated": validated,
+                                    "req_bytes": total_rb,
+                                    "resp_bytes": total_rsb,
+                                    "used_fallback": used_fb,
+                                    "tools_used": tools_used,
+                                    "answered_model": st_model,
+                                    "answered_source": st_src,
+                                    "answered_tier": st_tier,
+                                    "fallback_from": fallback_from,
+                                }
+                            except (CloudTransientError, CloudRateLimitError, CloudTimeoutError) as exc:
+                                last_exc = exc
+                                rb_e, rsb_e = getattr(provider, "last_io_bytes", (0, 0))
+                                total_rb += int(rb_e)
+                                total_rsb += int(rsb_e)
+                                if (
+                                    isinstance(exc, CloudTransientError)
+                                    and attempt == 0
+                                    and same_model_tries == 2
+                                    and not (cancel_evt.is_set() or self._stopping)
+                                ):
+                                    continue
+                                if idx + 1 < len(chain):
+                                    next_model = chain[idx + 1][1]
+                                    fallback_from = st_model
+                                    log_runtime(
+                                        "CLOUD",
+                                        f"fallback req={req_id} from={st_model} to={next_model} reason={type(exc).__name__}",
+                                    )
+                                    break
+                                raise
+                    if last_exc is not None:
+                        raise last_exc
+                    raise CloudTransientError("No cloud models available in chain.")
+
+                try:
+                    outcome = _attempt_model_chain(
+                        model_chain,
+                        blocked_tools=set(),
+                        escalate_on_mismatch=(eff_tier == "router"),
+                    )
+                except _RouterToolMismatchError as mm:
+                    log_runtime(
+                        "CLOUD",
+                        f"escalate req={req_id} from=router to=strong reason=tool_mismatch:{mm.tool_name}",
+                    )
+                    esc_chain: list[tuple[str, str, str, float]] = [
+                        ("strong", strong_model, strong_source, strong_timeout)
+                    ]
+                    if router_model and router_model != strong_model:
+                        esc_chain.append(("router", router_model, router_source, router_timeout))
+                    deadline_box[0] = max(deadline_box[0], time.monotonic() + sum(step[3] for step in esc_chain))
+                    outcome = _attempt_model_chain(
+                        esc_chain,
+                        blocked_tools={mm.tool_name},
+                        escalate_on_mismatch=False,
+                    )
+
+                result_box.update(outcome)
             except BaseException as exc:
+                result_box["failed_model"] = active_model
+                result_box["req_bytes"] = total_rb
+                result_box["resp_bytes"] = total_rsb
                 err_box.append(exc)
             finally:
-                if provider is not None and "req_bytes" not in result_box:
+                if provider is not None and result_box.get("req_bytes", 0) == 0:
                     rb_err, rsb_err = getattr(provider, "last_io_bytes", (0, 0))
                     result_box["req_bytes"] = int(rb_err)
                     result_box["resp_bytes"] = int(rsb_err)
@@ -553,11 +741,10 @@ class CloudBrainCoordinator:
         inner.start()
 
         # Poll briefly against both cancel_evt and hard timeout deadline
-        deadline = time.monotonic() + timeout_sec
         while not done_evt.is_set():
             if cancel_evt.is_set() or self._stopping:
                 break
-            remaining = deadline - time.monotonic()
+            remaining = deadline_box[0] - time.monotonic()
             if remaining <= 0:
                 break
             done_evt.wait(timeout=min(0.1, remaining))
@@ -579,7 +766,7 @@ class CloudBrainCoordinator:
             cancel_evt.set()
             msg = f"Cloud request timed out before answering, {title}."
             with self._lock:
-                self._last_error = {"category": "timeout", "message": f"Timed out after {timeout_sec:.0f}s", "ts": time.time()}
+                self._last_error = {"category": "timeout", "message": f"Timed out after {hard_deadline_sec:.0f}s", "ts": time.time()}
             self._audit.log_action(
                 "cloud_generate",
                 provider_name,
@@ -593,23 +780,24 @@ class CloudBrainCoordinator:
 
         req_bytes = int(result_box.get("req_bytes", 0))
         resp_bytes = int(result_box.get("resp_bytes", 0))
+        failed_or_answered_model = str(result_box.get("failed_model") or result_box.get("answered_model") or model_name)
 
         if err_box:
             exc = err_box[0]
             raw_key = str(self._key_getter() or "").strip()
             err_detail = _scrub_secret(str(exc).replace("\n", " "), raw_key)[:160]
-            cat, msg = classify_cloud_error(exc, title=title, model_name=model_name)
+            cat, msg = classify_cloud_error(exc, title=title, model_name=failed_or_answered_model)
             with self._lock:
                 self._last_error = {"category": cat, "message": msg, "ts": time.time()}
             self._audit.log_action(
                 "cloud_generate",
                 provider_name,
                 "fail",
-                f"category={cat} duration_ms={dur_ms} req_bytes={req_bytes} resp_bytes={resp_bytes} reason={type(exc).__name__}: {err_detail}",
+                f"category={cat} model={failed_or_answered_model} duration_ms={dur_ms} req_bytes={req_bytes} resp_bytes={resp_bytes} reason={type(exc).__name__}: {err_detail}",
             )
             log_runtime(
                 "CLOUD_ERROR",
-                f"category={cat} provider={provider_name} model={model_name or 'unset'} duration_ms={dur_ms} reason={type(exc).__name__}: {err_detail}",
+                f"category={cat} provider={provider_name} model={failed_or_answered_model or 'unset'} duration_ms={dur_ms} reason={type(exc).__name__}: {err_detail}",
             )
             self._on_error(msg, speak_reply)
             self._finish_pending(req_id)
@@ -618,6 +806,10 @@ class CloudBrainCoordinator:
         validated = result_box["validated"]
         used_fb = bool(result_box.get("used_fallback", False))
         tools_used = list(result_box.get("tools_used") or [])
+        answered_model = str(result_box.get("answered_model") or model_name)
+        answered_source = str(result_box.get("answered_source") or model_source)
+        answered_tier = str(result_box.get("answered_tier") or eff_tier)
+        fallback_from = str(result_box.get("fallback_from") or "")
         spoken = str(validated["spoken"])
         blocks = list(validated["blocks"])
         hist_summary = _summarize_blocks_for_history(spoken, blocks)
@@ -626,6 +818,8 @@ class CloudBrainCoordinator:
             self._last_error = None
             self._history.append({"role": "user", "text": utterance[:MAX_TURN_CHARS]})
             self._history.append({"role": "model", "text": hist_summary})
+            if spoken:
+                self._recent_replies.append(spoken)
 
         payload_out: dict[str, Any] = {
             "id": uuid.uuid4().hex[:10],
@@ -633,9 +827,10 @@ class CloudBrainCoordinator:
             "spoken": spoken,
             "blocks": blocks,
             "provider": provider_name,
-            "model": model_name,
-            "model_source": model_source,
-            "tier": eff_tier,
+            "model": answered_model,
+            "model_source": answered_source,
+            "tier": answered_tier,
+            "fallback_from": fallback_from,
             "tools_used": tools_used,
             "cached": False,
             "duration_ms": dur_ms,
@@ -653,22 +848,23 @@ class CloudBrainCoordinator:
             and self._is_cacheable(utterance, auto_save)
         ):
             norm_utt = re.sub(r"\s+", " ", (utterance or "").strip().lower())
-            cache_key = (eff_tier, model_name, norm_utt)
+            cache_key = (eff_tier, answered_model, norm_utt)
             with self._lock:
                 if len(self._cache) >= 64:
                     oldest = min(self._cache.items(), key=lambda kv: kv[1][0])[0]
                     self._cache.pop(oldest, None)
                 self._cache[cache_key] = (time.monotonic() + cache_ttl, dict(payload_out))
 
+        fb_tag = f" fallback_from={fallback_from}" if fallback_from else ""
         self._audit.log_action(
             "cloud_generate",
             provider_name,
             "ok",
-            f"tier={eff_tier} model={model_name} source={model_source} duration_ms={dur_ms} req_bytes={req_bytes} resp_bytes={resp_bytes} blocks={len(blocks)} tools={len(tools_used)} fallback={int(used_fb)}",
+            f"tier={answered_tier} model={answered_model} source={answered_source}{fb_tag} duration_ms={dur_ms} req_bytes={req_bytes} resp_bytes={resp_bytes} blocks={len(blocks)} tools={len(tools_used)} fallback={int(used_fb)}",
         )
         log_runtime(
             "CLOUD",
-            f"ok tier={eff_tier} provider={provider_name} model={model_name} source={model_source} duration_ms={dur_ms} blocks={len(blocks)} tools={len(tools_used)}",
+            f"ok tier={answered_tier} provider={provider_name} model={answered_model} source={answered_source}{fb_tag} duration_ms={dur_ms} blocks={len(blocks)} tools={len(tools_used)}",
         )
         self._on_result(payload_out)
         self._finish_pending(req_id)

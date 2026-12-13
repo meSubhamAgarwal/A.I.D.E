@@ -136,6 +136,7 @@
                   <span id="brain-state-label">IDLE</span>
                 </div>
                 <div class="brain-meta">
+                  <span class="chip chip-danger hidden" id="mute-badge-chip">MUTED</span>
                   <span class="chip chip-warn" id="home-cloud-chip">Gemini: Off</span>
                   <span class="chip" id="wake-status-chip">Wake • Ctrl+F1</span>
                 </div>
@@ -156,6 +157,10 @@
                 <button class="mic-btn live-btn" id="live-mode-btn" type="button" title="Toggle continuous turn-by-turn Jarvis Live mode with calm pauses">
                   <span class="live-dot" aria-hidden="true"></span>
                   <span id="live-mode-btn-label">Live Talk</span>
+                </button>
+                <button class="mic-btn mute-btn" id="mute-mic-btn" type="button" title="Force mute microphone (blocks wake word, follow-up, Live Talk, and Ctrl+F1)">
+                  <span class="mute-dot" aria-hidden="true"></span>
+                  <span id="mute-mic-btn-label">Mute Mic</span>
                 </button>
                 <input
                   id="cmd-input"
